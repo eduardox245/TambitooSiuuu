@@ -1,20 +1,27 @@
-
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  View,
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
-  StyleSheet,
-  ScrollView,
-  Modal,
-  Alert,
-  ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
+  View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
+import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
+import Animated, { FadeInDown } from 'react-native-reanimated';
+
+import { AnimatedPressable } from '@/components/animated-pressable';
+import { IosScreenHeader } from '@/components/ios-screen-header';
+import { IOS_COLORS, IOS_RADIUS, IOS_TOUCH } from '@/constants/colors';
 import { supabase } from '@/lib/supabase';
 
 type Cliente = {
@@ -25,53 +32,29 @@ type Cliente = {
   whatsapp_habilitado: boolean;
 };
 
-const COLORS = {
-  purple: '#652A91',
-  darkPurple: '#54316F',
-  lightPurple: '#E8D8F3',
-  palePurple: '#F5EEFA',
-  pastelPurple: '#C9A9E0',
-  yellow: '#FFD044',
-  white: '#FFFFFF',
-  background: '#F7F2FA',
-  text: '#30223B',
-  gray: '#887D91',
-  border: '#E8DDEF',
-  red: '#B45A83',
-  redLight: '#FBEAF0',
-};
-
 export default function ClientesScreen() {
-  const router = useRouter();
+  const insets = useSafeAreaInsets();
 
   const [clientes, setClientes] = useState<Cliente[]>([]);
   const [busqueda, setBusqueda] = useState('');
   const [filtroFecha, setFiltroFecha] = useState<'todos' | 'mes'>('todos');
   const [cargando, setCargando] = useState(true);
+  const [refrescando, setRefrescando] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
 
-  const [clienteEditando, setClienteEditando] =
-    useState<Cliente | null>(null);
-
+  const [clienteEditando, setClienteEditando] = useState<Cliente | null>(null);
   const [nombre, setNombre] = useState('');
   const [telefono, setTelefono] = useState('');
 
-  useEffect(() => {
-    cargarClientes();
-  }, []);
-
-  const cargarClientes = async () => {
+  const obtenerClientes = useCallback(async () => {
     try {
-      setCargando(true);
-
       const {
         data: { user },
         error: errorUsuario,
       } = await supabase.auth.getUser();
 
       if (errorUsuario) throw errorUsuario;
-
       if (!user) {
         Alert.alert(
           'Sesión no encontrada',
@@ -82,24 +65,34 @@ export default function ClientesScreen() {
 
       const { data, error } = await supabase
         .from('deudores')
-        .select(
-          'id, nombre, telefono, fecha_registro, whatsapp_habilitado'
-        )
+        .select('id, nombre, telefono, fecha_registro, whatsapp_habilitado')
         .eq('owner_id', user.id)
         .order('nombre', { ascending: true });
 
       if (error) throw error;
-
       setClientes((data || []) as Cliente[]);
     } catch (error: any) {
       Alert.alert(
-        'Error',
-        error.message || 'No se pudieron cargar los clientes.'
+        'No se pudieron cargar',
+        error?.message || 'Ocurrió un problema al consultar tus clientes.'
       );
     } finally {
       setCargando(false);
+      setRefrescando(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    let activo = true;
+    const iniciar = async () => {
+      await Promise.resolve();
+      if (activo) await obtenerClientes();
+    };
+    void iniciar();
+    return () => {
+      activo = false;
+    };
+  }, [obtenerClientes]);
 
   const abrirNuevoCliente = () => {
     setClienteEditando(null);
@@ -120,15 +113,18 @@ export default function ClientesScreen() {
     const telefonoLimpio = telefono.trim();
 
     if (!nombreLimpio) {
-      Alert.alert('Campo obligatorio', 'Ingresa el nombre del cliente.');
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      }
+      Alert.alert('Falta el nombre', 'Escribe el nombre del cliente.');
       return;
     }
 
     if (telefonoLimpio && !/^[0-9+\s()-]{6,20}$/.test(telefonoLimpio)) {
-      Alert.alert(
-        'Teléfono inválido',
-        'Ingresa un número de teléfono válido.'
-      );
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      }
+      Alert.alert('Teléfono inválido', 'Ingresa un número de teléfono válido.');
       return;
     }
 
@@ -141,7 +137,6 @@ export default function ClientesScreen() {
       } = await supabase.auth.getUser();
 
       if (errorUsuario) throw errorUsuario;
-
       if (!user) {
         Alert.alert('Sesión no encontrada', 'Inicia sesión nuevamente.');
         return;
@@ -158,46 +153,52 @@ export default function ClientesScreen() {
           .eq('owner_id', user.id);
 
         if (error) throw error;
-
-        Alert.alert('Listo', 'Cliente actualizado correctamente.');
+        if (Platform.OS !== 'web') {
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        }
+        Alert.alert('Cambios guardados', `"${nombreLimpio}" se actualizó correctamente.`);
       } else {
-        const { error } = await supabase
-          .from('deudores')
-          .insert({
-            nombre: nombreLimpio,
-            telefono: telefonoLimpio || null,
-            fecha_registro: new Date().toISOString(),
-            whatsapp_habilitado: false,
-            owner_id: user.id,
-          });
+        const { error } = await supabase.from('deudores').insert({
+          nombre: nombreLimpio,
+          telefono: telefonoLimpio || null,
+          fecha_registro: new Date().toISOString(),
+          whatsapp_habilitado: false,
+          owner_id: user.id,
+        });
 
         if (error) throw error;
-
-        Alert.alert('Listo', 'Cliente registrado correctamente.');
+        if (Platform.OS !== 'web') {
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        }
+        Alert.alert('Cliente guardado', `"${nombreLimpio}" se agregó a tu lista.`);
       }
 
       setModalVisible(false);
-      await cargarClientes();
+      setRefrescando(true);
+      await obtenerClientes();
     } catch (error: any) {
-      Alert.alert(
-        'No se pudo guardar',
-        error.message || 'Inténtalo nuevamente.'
-      );
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      }
+      Alert.alert('No se pudo guardar', error?.message || 'Inténtalo nuevamente.');
     } finally {
       setGuardando(false);
     }
   };
 
   const confirmarEliminar = (cliente: Cliente) => {
+    if (Platform.OS !== 'web') {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    }
     Alert.alert(
       'Eliminar cliente',
       `¿Estás seguro de eliminar a "${cliente.nombre}"?`,
       [
         { text: 'Cancelar', style: 'cancel' },
         {
-          text: 'Eliminar',
+          text: 'Sí, eliminar',
           style: 'destructive',
-          onPress: () => eliminarCliente(cliente),
+          onPress: () => void eliminarCliente(cliente),
         },
       ]
     );
@@ -211,7 +212,6 @@ export default function ClientesScreen() {
       } = await supabase.auth.getUser();
 
       if (errorUsuario) throw errorUsuario;
-
       if (!user) {
         Alert.alert('Sesión no encontrada', 'Inicia sesión nuevamente.');
         return;
@@ -225,52 +225,53 @@ export default function ClientesScreen() {
 
       if (error) throw error;
 
-      setClientes((actuales) =>
-        actuales.filter((item) => item.id !== cliente.id)
-      );
-
-      Alert.alert('Listo', 'Cliente eliminado.');
+      setClientes((actuales) => actuales.filter((item) => item.id !== cliente.id));
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
+      Alert.alert('Cliente eliminado', `"${cliente.nombre}" fue retirado de tu lista.`);
     } catch (error: any) {
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      }
       Alert.alert(
-        'Error',
-        error.message ||
-          'No se pudo eliminar el cliente. Comprueba si tiene deudas asociadas.'
+        'No se pudo eliminar',
+        error?.message ||
+          'Comprueba si este cliente tiene compras o deudas registradas.'
       );
     }
   };
 
-  const esDelMesActual = (fecha: string | null) => {
-    if (!fecha) return false;
-
-    const fechaCliente = new Date(fecha);
+  const clientesFiltrados = useMemo(() => {
     const ahora = new Date();
+    const texto = busqueda.trim().toLowerCase();
 
-    return (
-      fechaCliente.getMonth() === ahora.getMonth() &&
-      fechaCliente.getFullYear() === ahora.getFullYear()
-    );
-  };
+    return clientes.filter((cliente) => {
+      const coincideBusqueda =
+        !texto ||
+        cliente.nombre.toLowerCase().includes(texto) ||
+        (cliente.telefono || '').includes(texto);
 
-  const clientesFiltrados = clientes.filter((cliente) => {
-    const coincideBusqueda =
-      cliente.nombre.toLowerCase().includes(busqueda.toLowerCase()) ||
-      (cliente.telefono || '').includes(busqueda);
+      let coincideFecha = true;
+      if (filtroFecha === 'mes') {
+        if (!cliente.fecha_registro) {
+          coincideFecha = false;
+        } else {
+          const fechaCliente = new Date(cliente.fecha_registro);
+          coincideFecha =
+            fechaCliente.getMonth() === ahora.getMonth() &&
+            fechaCliente.getFullYear() === ahora.getFullYear();
+        }
+      }
 
-    const coincideFecha =
-      filtroFecha === 'todos' || esDelMesActual(cliente.fecha_registro);
-
-    return coincideBusqueda && coincideFecha;
-  });
+      return coincideBusqueda && coincideFecha;
+    });
+  }, [clientes, busqueda, filtroFecha]);
 
   const formatearFecha = (fecha: string | null) => {
-    if (!fecha) return 'Fecha no disponible';
-
+    if (!fecha) return 'Sin fecha';
     const fechaObj = new Date(fecha);
-
-    if (Number.isNaN(fechaObj.getTime())) {
-      return 'Fecha no disponible';
-    }
-
+    if (Number.isNaN(fechaObj.getTime())) return 'Sin fecha';
     return fechaObj.toLocaleDateString('es-PE', {
       day: '2-digit',
       month: 'short',
@@ -278,274 +279,359 @@ export default function ClientesScreen() {
     });
   };
 
+  const listHeader = (
+    <View>
+      <Text style={styles.sectionTitle}>Mis clientes</Text>
+      <Text style={styles.sectionSubtitle}>
+        Personas registradas en tu negocio
+      </Text>
+
+      <AnimatedPressable
+        style={styles.addMainButton}
+        haptic="medium"
+        onPress={abrirNuevoCliente}
+      >
+        <Ionicons
+          name="person-add-outline"
+          size={22}
+          color={IOS_COLORS.textOnPrimary}
+        />
+        <Text style={styles.addMainButtonText}>Agregar cliente</Text>
+      </AnimatedPressable>
+
+      <View style={styles.filterRow}>
+        <AnimatedPressable
+          style={[
+            styles.filterButton,
+            filtroFecha === 'todos' && styles.filterButtonSelected,
+          ]}
+          haptic="selection"
+          onPress={() => setFiltroFecha('todos')}
+        >
+          <Ionicons
+            name="people-outline"
+            size={18}
+            color={
+              filtroFecha === 'todos'
+                ? IOS_COLORS.primaryDark
+                : IOS_COLORS.textSecondary
+            }
+          />
+          <Text
+            style={[
+              styles.filterText,
+              filtroFecha === 'todos' && styles.filterTextSelected,
+            ]}
+          >
+            Todos
+          </Text>
+        </AnimatedPressable>
+
+        <AnimatedPressable
+          style={[
+            styles.filterButton,
+            filtroFecha === 'mes' && styles.filterButtonSelected,
+          ]}
+          haptic="selection"
+          onPress={() => setFiltroFecha('mes')}
+        >
+          <Ionicons
+            name="calendar-outline"
+            size={18}
+            color={
+              filtroFecha === 'mes'
+                ? IOS_COLORS.primaryDark
+                : IOS_COLORS.textSecondary
+            }
+          />
+          <Text
+            style={[
+              styles.filterText,
+              filtroFecha === 'mes' && styles.filterTextSelected,
+            ]}
+          >
+            Este mes
+          </Text>
+        </AnimatedPressable>
+      </View>
+    </View>
+  );
+
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+      <StatusBar style="dark" />
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View style={styles.header}>
-          <TouchableOpacity
-            style={styles.backButton}
-            onPress={() => router.back()}
-          >
-            <Text style={styles.backText}>‹</Text>
-          </TouchableOpacity>
+        <IosScreenHeader
+          title="Clientes"
+          subtitle="Administra tus clientes"
+          badgeNumber={clientes.length}
+          badgeLabel="Total"
+        />
 
-          <View style={styles.headerText}>
-            <Text style={styles.headerTitle}>Clientes</Text>
-            <Text style={styles.headerSubtitle}>
-              Administra tus clientes
-            </Text>
-          </View>
-
-          <View style={styles.headerCount}>
-            <Text style={styles.headerCountNumber}>
-              {clientes.length}
-            </Text>
-            <Text style={styles.headerCountLabel}>Clientes</Text>
-          </View>
-        </View>
-
-        <ScrollView
-          style={styles.flex}
-          contentContainerStyle={styles.content}
-          showsVerticalScrollIndicator={false}
-        >
-          <View style={styles.searchBox}>
-            <Text style={styles.searchIcon}>⌕</Text>
-
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Buscar cliente o teléfono..."
-              placeholderTextColor="#A99CAF"
-              value={busqueda}
-              onChangeText={setBusqueda}
-            />
-
-            {busqueda.length > 0 && (
-              <TouchableOpacity onPress={() => setBusqueda('')}>
-                <Text style={styles.clearText}>×</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-
-          <View style={styles.sectionHeader}>
-            <View>
-              <Text style={styles.sectionTitle}>Mis clientes</Text>
-              <Text style={styles.sectionSubtitle}>
-                Personas registradas en tu negocio
-              </Text>
-            </View>
-
-            <TouchableOpacity
-              style={styles.addButton}
-              onPress={abrirNuevoCliente}
-            >
-              <Text style={styles.addButtonText}>+ Agregar</Text>
-            </TouchableOpacity>
-          </View>
-
-          <View style={styles.filterContainer}>
-            <TouchableOpacity
-              style={[
-                styles.filterButton,
-                filtroFecha === 'todos' && styles.filterButtonSelected,
-              ]}
-              onPress={() => setFiltroFecha('todos')}
-            >
-              <Text
-                style={[
-                  styles.filterText,
-                  filtroFecha === 'todos' && styles.filterTextSelected,
-                ]}
-              >
-                Todos
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.filterButton,
-                filtroFecha === 'mes' && styles.filterButtonSelected,
-              ]}
-              onPress={() => setFiltroFecha('mes')}
-            >
-              <Text
-                style={[
-                  styles.filterText,
-                  filtroFecha === 'mes' && styles.filterTextSelected,
-                ]}
-              >
-                Este mes
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          {cargando ? (
-            <View style={styles.loadingContainer}>
-              <ActivityIndicator size="large" color={COLORS.purple} />
-              <Text style={styles.loadingText}>
-                Cargando clientes...
-              </Text>
-            </View>
-          ) : clientesFiltrados.length === 0 ? (
-            <View style={styles.emptyCard}>
-              <View style={styles.emptyIcon}>
-                <Text style={styles.emptySymbol}>♙</Text>
-              </View>
-
-              <Text style={styles.emptyTitle}>
-                {busqueda || filtroFecha === 'mes'
-                  ? 'No encontramos resultados'
-                  : 'Aún no tienes clientes'}
-              </Text>
-
-              <Text style={styles.emptyDescription}>
-                {busqueda || filtroFecha === 'mes'
-                  ? 'Prueba con otra búsqueda o cambia el filtro.'
-                  : 'Agrega tu primer cliente para comenzar a organizar las cuentas de tu negocio.'}
-              </Text>
-
-              {!busqueda && filtroFecha === 'todos' && (
-                <TouchableOpacity
-                  style={styles.emptyButton}
-                  onPress={abrirNuevoCliente}
+        <View style={styles.bodyContainer}>
+          <View style={styles.searchWrapper}>
+            <View style={styles.searchBox}>
+              <Ionicons name="search" size={20} color={IOS_COLORS.textSecondary} />
+              <TextInput
+                style={styles.searchInput}
+                placeholder="Buscar cliente o teléfono..."
+                placeholderTextColor={IOS_COLORS.textTertiary}
+                value={busqueda}
+                onChangeText={setBusqueda}
+                returnKeyType="search"
+                autoCorrect={false}
+              />
+              {busqueda.length > 0 && (
+                <AnimatedPressable
+                  style={styles.clearBtn}
+                  haptic="light"
+                  onPress={() => setBusqueda('')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Limpiar búsqueda"
                 >
-                  <Text style={styles.emptyButtonText}>
-                    Agregar primer cliente
-                  </Text>
-                </TouchableOpacity>
+                  <Ionicons
+                    name="close-circle"
+                    size={24}
+                    color={IOS_COLORS.textTertiary}
+                  />
+                </AnimatedPressable>
               )}
             </View>
-          ) : (
-            clientesFiltrados.map((cliente) => (
-              <View key={cliente.id} style={styles.clientCard}>
-                <View style={styles.clientIcon}>
-                  <Text style={styles.clientSymbol}>
-                    {cliente.nombre.charAt(0).toUpperCase()}
+          </View>
+
+          <FlatList
+            data={cargando ? [] : clientesFiltrados}
+            keyExtractor={(item) => String(item.id)}
+            ListHeaderComponent={listHeader}
+          ListEmptyComponent={
+            cargando ? (
+              <View style={styles.loadingBox}>
+                <ActivityIndicator size="large" color={IOS_COLORS.primary} />
+                <Text style={styles.loadingText}>Cargando clientes...</Text>
+              </View>
+            ) : (
+              <View style={styles.emptyCard}>
+                <View style={styles.emptyIconBox}>
+                  <Ionicons
+                    name="people-outline"
+                    size={36}
+                    color={IOS_COLORS.primary}
+                  />
+                </View>
+                <Text style={styles.emptyTitle}>
+                  {busqueda || filtroFecha === 'mes'
+                    ? 'No encontramos resultados'
+                    : 'Aún no tienes clientes'}
+                </Text>
+                <Text style={styles.emptyDesc}>
+                  {busqueda || filtroFecha === 'mes'
+                    ? 'Prueba con otro nombre o cambia el filtro.'
+                    : 'Agrega tu primer cliente para llevar el control de sus cuentas.'}
+                </Text>
+                {!busqueda && filtroFecha === 'todos' && (
+                  <AnimatedPressable
+                    style={styles.emptyBtn}
+                    haptic="medium"
+                    onPress={abrirNuevoCliente}
+                  >
+                    <Ionicons
+                      name="person-add-outline"
+                      size={20}
+                      color={IOS_COLORS.textOnPrimary}
+                    />
+                    <Text style={styles.emptyBtnText}>Agregar primer cliente</Text>
+                  </AnimatedPressable>
+                )}
+              </View>
+            )
+          }
+          renderItem={({ item, index }) => (
+            <Animated.View
+              entering={FadeInDown.delay(Math.min(index, 8) * 40)
+                .duration(300)
+                .springify()
+                .damping(20)}
+              style={styles.clientCard}
+            >
+              <View style={styles.clientTop}>
+                <View style={styles.avatar}>
+                  <Text style={styles.avatarText}>
+                    {item.nombre.charAt(0).toUpperCase()}
                   </Text>
                 </View>
 
                 <View style={styles.clientInfo}>
-                  <Text style={styles.clientName}>
-                    {cliente.nombre}
-                  </Text>
-
-                  <Text style={styles.clientPhone}>
-                    {cliente.telefono || 'Sin teléfono registrado'}
-                  </Text>
-
+                  <Text style={styles.clientName}>{item.nombre}</Text>
+                  <View style={styles.phoneRow}>
+                    <Ionicons
+                      name="call-outline"
+                      size={16}
+                      color={IOS_COLORS.textSecondary}
+                    />
+                    <Text style={styles.clientPhone}>
+                      {item.telefono || 'Sin teléfono'}
+                    </Text>
+                  </View>
                   <Text style={styles.clientDate}>
-                    Registrado: {formatearFecha(cliente.fecha_registro)}
+                    Registrado: {formatearFecha(item.fecha_registro)}
                   </Text>
-                </View>
-
-                <View style={styles.clientActions}>
-                  <TouchableOpacity
-                    style={styles.editButton}
-                    onPress={() => abrirEditarCliente(cliente)}
-                  >
-                    <Text style={styles.editButtonText}>Editar</Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={styles.deleteButton}
-                    onPress={() => confirmarEliminar(cliente)}
-                  >
-                    <Text style={styles.deleteButtonText}>Eliminar</Text>
-                  </TouchableOpacity>
                 </View>
               </View>
-            ))
+
+              <View style={styles.divider} />
+
+              <View style={styles.actionsRow}>
+                <AnimatedPressable
+                  style={styles.editBtn}
+                  haptic="light"
+                  onPress={() => abrirEditarCliente(item)}
+                >
+                  <Ionicons
+                    name="create-outline"
+                    size={20}
+                    color={IOS_COLORS.primaryDark}
+                  />
+                  <Text style={styles.editBtnText}>Editar</Text>
+                </AnimatedPressable>
+
+                <AnimatedPressable
+                  style={styles.deleteBtn}
+                  haptic="light"
+                  onPress={() => confirmarEliminar(item)}
+                >
+                  <Ionicons
+                    name="trash-outline"
+                    size={20}
+                    color={IOS_COLORS.danger}
+                  />
+                  <Text style={styles.deleteBtnText}>Eliminar</Text>
+                </AnimatedPressable>
+              </View>
+            </Animated.View>
           )}
+          contentContainerStyle={[
+            styles.listContent,
+            { paddingBottom: Math.max(insets.bottom, 24) + 16 },
+          ]}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl
+              refreshing={refrescando}
+              onRefresh={() => {
+                setRefrescando(true);
+                void obtenerClientes();
+              }}
+              tintColor={IOS_COLORS.primary}
+              colors={[IOS_COLORS.primary]}
+            />
+          }
+          keyboardDismissMode="on-drag"
+        />
+        </View>
 
-          <View style={styles.footerSpace} />
-        </ScrollView>
-
+        {/* Modal accesible para crear/editar cliente */}
         <Modal
           visible={modalVisible}
           transparent
           animationType="slide"
+          statusBarTranslucent
           onRequestClose={() => setModalVisible(false)}
         >
           <View style={styles.modalOverlay}>
             <KeyboardAvoidingView
-              behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+              behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
               style={styles.modalKeyboard}
             >
-              <View style={styles.modalCard}>
+              <View
+                style={[
+                  styles.modalSheet,
+                  { paddingBottom: Math.max(insets.bottom, 20) + 8 },
+                ]}
+              >
                 <View style={styles.modalHandle} />
 
                 <View style={styles.modalHeader}>
-                  <View>
+                  <View style={styles.flex}>
                     <Text style={styles.modalTitle}>
                       {clienteEditando ? 'Editar cliente' : 'Nuevo cliente'}
                     </Text>
-
                     <Text style={styles.modalSubtitle}>
                       Completa los datos de tu cliente
                     </Text>
                   </View>
 
-                  <TouchableOpacity
+                  <AnimatedPressable
+                    style={styles.closeBtn}
+                    haptic="light"
                     onPress={() => setModalVisible(false)}
-                    style={styles.closeButton}
+                    disabled={guardando}
                   >
-                    <Text style={styles.closeText}>×</Text>
-                  </TouchableOpacity>
+                    <Ionicons name="close" size={24} color={IOS_COLORS.textPrimary} />
+                  </AnimatedPressable>
                 </View>
 
-                <Text style={styles.label}>Nombre del cliente</Text>
-
-                <TextInput
-                  style={styles.input}
-                  placeholder="Ej. Juan Pérez"
-                  placeholderTextColor="#A99CAF"
-                  value={nombre}
-                  onChangeText={setNombre}
-                  maxLength={100}
-                  autoCapitalize="words"
-                />
-
-                <Text style={styles.label}>Teléfono</Text>
-
-                <TextInput
-                  style={styles.input}
-                  placeholder="Ej. 987654321"
-                  placeholderTextColor="#A99CAF"
-                  value={telefono}
-                  onChangeText={setTelefono}
-                  keyboardType="phone-pad"
-                  maxLength={20}
-                />
-
-                <TouchableOpacity
-                  style={[
-                    styles.saveButton,
-                    guardando && styles.saveButtonDisabled,
-                  ]}
-                  onPress={guardarCliente}
-                  disabled={guardando}
+                <ScrollView
+                  keyboardShouldPersistTaps="handled"
+                  showsVerticalScrollIndicator={false}
+                  bounces={false}
                 >
-                  {guardando ? (
-                    <ActivityIndicator color={COLORS.white} />
-                  ) : (
-                    <Text style={styles.saveButtonText}>
-                      {clienteEditando
-                        ? 'Guardar cambios'
-                        : 'Registrar cliente'}
-                    </Text>
-                  )}
-                </TouchableOpacity>
+                  <Text style={styles.label}>Nombre del cliente</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Ej. Juan Pérez"
+                    placeholderTextColor={IOS_COLORS.textTertiary}
+                    value={nombre}
+                    onChangeText={setNombre}
+                    maxLength={100}
+                    autoCapitalize="words"
+                  />
 
-                <TouchableOpacity
-                  style={styles.cancelButton}
-                  onPress={() => setModalVisible(false)}
-                  disabled={guardando}
-                >
-                  <Text style={styles.cancelButtonText}>Cancelar</Text>
-                </TouchableOpacity>
+                  <Text style={styles.label}>Teléfono (opcional)</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Ej. 987654321"
+                    placeholderTextColor={IOS_COLORS.textTertiary}
+                    value={telefono}
+                    onChangeText={setTelefono}
+                    keyboardType="phone-pad"
+                    maxLength={20}
+                  />
+
+                  <AnimatedPressable
+                    style={[styles.saveBtn, guardando && styles.disabled]}
+                    haptic="medium"
+                    onPress={guardarCliente}
+                    disabled={guardando}
+                  >
+                    {guardando ? (
+                      <ActivityIndicator color={IOS_COLORS.textOnPrimary} />
+                    ) : (
+                      <>
+                        <Ionicons
+                          name="checkmark-circle-outline"
+                          size={22}
+                          color={IOS_COLORS.textOnPrimary}
+                        />
+                        <Text style={styles.saveBtnText}>
+                          {clienteEditando ? 'Guardar cambios' : 'Guardar cliente'}
+                        </Text>
+                      </>
+                    )}
+                  </AnimatedPressable>
+
+                  <AnimatedPressable
+                    style={styles.cancelBtn}
+                    haptic="light"
+                    onPress={() => setModalVisible(false)}
+                    disabled={guardando}
+                  >
+                    <Text style={styles.cancelBtnText}>Cancelar</Text>
+                  </AnimatedPressable>
+                </ScrollView>
               </View>
             </KeyboardAvoidingView>
           </View>
@@ -556,440 +642,336 @@ export default function ClientesScreen() {
 }
 
 const styles = StyleSheet.create({
-  flex: {
+  flex: { flex: 1 },
+  safeArea: { flex: 1, backgroundColor: IOS_COLORS.background },
+  bodyContainer: {
     flex: 1,
+    backgroundColor: IOS_COLORS.background,
   },
-
-  safeArea: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-  },
-
-  header: {
-    backgroundColor: COLORS.purple,
+  searchWrapper: {
     paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 23,
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderBottomLeftRadius: 27,
-    borderBottomRightRadius: 27,
+    paddingTop: 2,
+    paddingBottom: 12,
+    backgroundColor: IOS_COLORS.background,
   },
-
-  backButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 14,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    alignItems: 'center',
-    justifyContent: 'center',
+  listContent: {
+    flexGrow: 1,
+    paddingHorizontal: 20,
+    paddingTop: 4,
   },
-
-  backText: {
-    color: COLORS.white,
-    fontSize: 34,
-    lineHeight: 38,
-    marginTop: -4,
-  },
-
-  headerText: {
-    flex: 1,
-    marginLeft: 12,
-  },
-
-  headerTitle: {
-    color: COLORS.white,
-    fontSize: 23,
-    fontWeight: '900',
-  },
-
-  headerSubtitle: {
-    color: '#E9D9F4',
-    fontSize: 12,
-    marginTop: 3,
-  },
-
-  headerCount: {
-    backgroundColor: COLORS.white,
-    borderRadius: 15,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    alignItems: 'center',
-    minWidth: 65,
-  },
-
-  headerCountNumber: {
-    color: COLORS.purple,
-    fontSize: 19,
-    fontWeight: '900',
-  },
-
-  headerCountLabel: {
-    color: COLORS.gray,
-    fontSize: 9,
-    fontWeight: '700',
-  },
-
-  content: {
-    paddingHorizontal: 19,
-    paddingTop: 22,
-  },
-
   searchBox: {
-    height: 52,
-    backgroundColor: COLORS.white,
-    borderRadius: 16,
+    height: 48,
+    backgroundColor: IOS_COLORS.searchFill,
+    borderRadius: 14,
     paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.border,
   },
-
-  searchIcon: {
-    color: COLORS.purple,
-    fontSize: 29,
-    marginRight: 9,
-  },
-
   searchInput: {
     flex: 1,
-    color: COLORS.text,
-    fontSize: 14,
+    color: IOS_COLORS.textPrimary,
+    fontSize: 17,
+    marginLeft: 10,
   },
-
-  clearText: {
-    color: COLORS.purple,
-    fontSize: 24,
-    paddingHorizontal: 5,
-  },
-
-  sectionHeader: {
-    marginTop: 26,
-    marginBottom: 16,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  clearBtn: {
+    width: 40,
+    height: 40,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-
   sectionTitle: {
-    color: COLORS.darkPurple,
-    fontSize: 21,
-    fontWeight: '900',
+    color: IOS_COLORS.textPrimary,
+    fontSize: 22,
+    fontWeight: '800',
+    marginTop: 22,
   },
-
   sectionSubtitle: {
-    color: COLORS.gray,
-    fontSize: 12,
-    marginTop: 4,
+    color: IOS_COLORS.textSecondary,
+    fontSize: 15,
+    marginTop: 3,
+    marginBottom: 14,
   },
-
-  addButton: {
-    backgroundColor: COLORS.purple,
-    borderRadius: 13,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
+  addMainButton: {
+    height: IOS_TOUCH.primaryButtonHeight,
+    borderRadius: IOS_RADIUS.md,
+    backgroundColor: IOS_COLORS.primary,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    marginBottom: 14,
   },
-
-  addButtonText: {
-    color: COLORS.white,
-    fontSize: 12,
+  addMainButtonText: {
+    color: IOS_COLORS.textOnPrimary,
+    fontSize: 18,
     fontWeight: '800',
   },
-
-  filterContainer: {
+  filterRow: {
     flexDirection: 'row',
-    gap: 9,
+    gap: 10,
     marginBottom: 16,
   },
-
   filterButton: {
-    paddingHorizontal: 17,
-    paddingVertical: 9,
-    borderRadius: 12,
-    backgroundColor: COLORS.white,
-    borderWidth: 1,
-    borderColor: COLORS.border,
+    flex: 1,
+    minHeight: IOS_TOUCH.minHeight,
+    borderRadius: IOS_RADIUS.sm,
+    backgroundColor: IOS_COLORS.surface,
+    borderWidth: 1.5,
+    borderColor: IOS_COLORS.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
   },
-
   filterButtonSelected: {
-    backgroundColor: COLORS.lightPurple,
-    borderColor: COLORS.purple,
+    backgroundColor: IOS_COLORS.primarySoft,
+    borderColor: IOS_COLORS.primary,
   },
-
   filterText: {
-    color: COLORS.gray,
-    fontSize: 11,
+    color: IOS_COLORS.textSecondary,
+    fontSize: 16,
     fontWeight: '700',
   },
-
   filterTextSelected: {
-    color: COLORS.darkPurple,
+    color: IOS_COLORS.primaryDark,
   },
-
-  loadingContainer: {
+  loadingBox: {
     alignItems: 'center',
-    paddingVertical: 55,
+    paddingVertical: 56,
+    gap: 14,
   },
-
   loadingText: {
-    color: COLORS.gray,
-    marginTop: 12,
-    fontSize: 13,
+    color: IOS_COLORS.textSecondary,
+    fontSize: 16,
+    fontWeight: '600',
   },
-
   emptyCard: {
-    backgroundColor: COLORS.white,
-    borderRadius: 22,
-    padding: 25,
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.lg,
+    padding: 28,
     alignItems: 'center',
-    marginTop: 8,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: IOS_COLORS.border,
   },
-
-  emptyIcon: {
-    width: 65,
-    height: 65,
+  emptyIconBox: {
+    width: 72,
+    height: 72,
     borderRadius: 22,
-    backgroundColor: COLORS.lightPurple,
+    backgroundColor: IOS_COLORS.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 15,
+    marginBottom: 16,
   },
-
-  emptySymbol: {
-    color: COLORS.purple,
-    fontSize: 34,
-    fontWeight: '800',
-  },
-
   emptyTitle: {
-    color: COLORS.darkPurple,
-    fontSize: 17,
-    fontWeight: '900',
+    color: IOS_COLORS.textPrimary,
+    fontSize: 20,
+    fontWeight: '800',
     textAlign: 'center',
   },
-
-  emptyDescription: {
-    color: COLORS.gray,
-    fontSize: 12,
-    lineHeight: 19,
+  emptyDesc: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 16,
+    lineHeight: 23,
     textAlign: 'center',
     marginTop: 8,
   },
-
-  emptyButton: {
-    backgroundColor: COLORS.purple,
-    borderRadius: 13,
-    paddingHorizontal: 18,
-    paddingVertical: 13,
-    marginTop: 19,
-  },
-
-  emptyButtonText: {
-    color: COLORS.white,
-    fontWeight: '800',
-    fontSize: 12,
-  },
-
-  clientCard: {
-    backgroundColor: COLORS.white,
-    borderRadius: 19,
-    padding: 14,
-    marginBottom: 12,
+  emptyBtn: {
+    minHeight: IOS_TOUCH.buttonHeight,
+    backgroundColor: IOS_COLORS.primary,
+    borderRadius: IOS_RADIUS.md,
+    paddingHorizontal: 22,
     flexDirection: 'row',
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    elevation: 2,
-    shadowColor: COLORS.darkPurple,
-    shadowOpacity: 0.04,
-    shadowRadius: 5,
-    shadowOffset: { width: 0, height: 2 },
+    gap: 8,
+    marginTop: 20,
   },
-
-  clientIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: 15,
-    backgroundColor: COLORS.lightPurple,
+  emptyBtnText: {
+    color: IOS_COLORS.textOnPrimary,
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  clientCard: {
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.lg,
+    padding: 16,
+    marginBottom: 14,
+    shadowColor: IOS_COLORS.shadow,
+    shadowOpacity: 0.045,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 2,
+  },
+  clientTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  avatar: {
+    width: 60,
+    height: 60,
+    borderRadius: 18,
+    backgroundColor: IOS_COLORS.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
-
-  clientSymbol: {
-    color: COLORS.purple,
-    fontSize: 21,
-    fontWeight: '900',
+  avatarText: {
+    color: IOS_COLORS.primary,
+    fontSize: 24,
+    fontWeight: '800',
   },
-
   clientInfo: {
     flex: 1,
-    marginLeft: 12,
+    marginLeft: 14,
+    gap: 4,
   },
-
   clientName: {
-    color: COLORS.darkPurple,
-    fontSize: 14,
-    fontWeight: '900',
+    color: IOS_COLORS.textPrimary,
+    fontSize: 18,
+    fontWeight: '800',
   },
-
+  phoneRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   clientPhone: {
-    color: COLORS.gray,
-    fontSize: 10,
-    marginTop: 4,
+    color: IOS_COLORS.textSecondary,
+    fontSize: 16,
+    fontWeight: '500',
   },
-
   clientDate: {
-    color: COLORS.gray,
-    fontSize: 9,
-    marginTop: 5,
+    color: IOS_COLORS.textTertiary,
+    fontSize: 14,
   },
-
-  clientActions: {
-    alignItems: 'flex-end',
-    gap: 7,
+  divider: {
+    height: 1,
+    backgroundColor: IOS_COLORS.separator,
+    marginVertical: 14,
   },
-
-  editButton: {
-    backgroundColor: COLORS.lightPurple,
-    borderRadius: 9,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+  actionsRow: {
+    flexDirection: 'row',
+    gap: 12,
   },
-
-  editButtonText: {
-    color: COLORS.purple,
-    fontSize: 10,
-    fontWeight: '800',
+  editBtn: {
+    flex: 1,
+    minHeight: IOS_TOUCH.minHeight,
+    borderRadius: IOS_RADIUS.sm,
+    backgroundColor: IOS_COLORS.background,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
   },
-
-  deleteButton: {
-    backgroundColor: COLORS.redLight,
-    borderRadius: 9,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+  editBtnText: {
+    color: IOS_COLORS.textPrimary,
+    fontSize: 16,
+    fontWeight: '600',
   },
-
-  deleteButtonText: {
-    color: COLORS.red,
-    fontSize: 10,
-    fontWeight: '800',
+  deleteBtn: {
+    flex: 1,
+    minHeight: IOS_TOUCH.minHeight,
+    borderRadius: IOS_RADIUS.sm,
+    backgroundColor: IOS_COLORS.dangerSoft,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
   },
-
-  footerSpace: {
-    height: 30,
+  deleteBtnText: {
+    color: IOS_COLORS.danger,
+    fontSize: 16,
+    fontWeight: '700',
   },
-
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(48,34,59,0.48)',
+    backgroundColor: IOS_COLORS.overlay,
     justifyContent: 'flex-end',
   },
-
   modalKeyboard: {
     justifyContent: 'flex-end',
+    maxHeight: '90%',
   },
-
-  modalCard: {
-    backgroundColor: COLORS.white,
-    borderTopLeftRadius: 27,
-    borderTopRightRadius: 27,
-    paddingHorizontal: 23,
+  modalSheet: {
+    backgroundColor: IOS_COLORS.surface,
+    borderTopLeftRadius: IOS_RADIUS.xl,
+    borderTopRightRadius: IOS_RADIUS.xl,
+    paddingHorizontal: 22,
     paddingTop: 12,
-    paddingBottom: 28,
   },
-
   modalHandle: {
-    width: 42,
+    width: 44,
     height: 5,
-    borderRadius: 5,
-    backgroundColor: COLORS.border,
+    borderRadius: 3,
+    backgroundColor: IOS_COLORS.border,
     alignSelf: 'center',
-    marginBottom: 20,
+    marginBottom: 16,
   },
-
   modalHeader: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 23,
+    marginBottom: 14,
   },
-
   modalTitle: {
-    color: COLORS.darkPurple,
-    fontSize: 22,
-    fontWeight: '900',
-  },
-
-  modalSubtitle: {
-    color: COLORS.gray,
-    fontSize: 11,
-    marginTop: 5,
-  },
-
-  closeButton: {
-    width: 34,
-    height: 34,
-    borderRadius: 12,
-    backgroundColor: COLORS.palePurple,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-
-  closeText: {
-    color: COLORS.darkPurple,
-    fontSize: 25,
-    lineHeight: 28,
-  },
-
-  label: {
-    color: COLORS.darkPurple,
-    fontSize: 12,
+    color: IOS_COLORS.textPrimary,
+    fontSize: 24,
     fontWeight: '800',
-    marginBottom: 8,
-    marginTop: 13,
   },
-
-  input: {
-    height: 50,
-    borderRadius: 13,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    paddingHorizontal: 14,
-    color: COLORS.text,
-    backgroundColor: COLORS.background,
-    fontSize: 13,
+  modalSubtitle: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 15,
+    marginTop: 3,
   },
-
-  saveButton: {
-    height: 51,
-    borderRadius: 14,
-    backgroundColor: COLORS.purple,
+  closeBtn: {
+    width: IOS_TOUCH.minHeight,
+    height: IOS_TOUCH.minHeight,
+    borderRadius: IOS_RADIUS.full,
+    backgroundColor: IOS_COLORS.surfaceMuted,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 25,
   },
-
-  saveButtonDisabled: {
-    opacity: 0.65,
-  },
-
-  saveButtonText: {
-    color: COLORS.white,
-    fontSize: 13,
-    fontWeight: '900',
-  },
-
-  cancelButton: {
-    alignItems: 'center',
-    paddingVertical: 14,
-  },
-
-  cancelButtonText: {
-    color: COLORS.gray,
-    fontSize: 12,
+  label: {
+    color: IOS_COLORS.textPrimary,
+    fontSize: 16,
     fontWeight: '700',
+    marginTop: 16,
+    marginBottom: 8,
+  },
+  input: {
+    height: IOS_TOUCH.inputHeight,
+    borderRadius: IOS_RADIUS.sm,
+    borderWidth: 1.5,
+    borderColor: IOS_COLORS.border,
+    paddingHorizontal: 16,
+    color: IOS_COLORS.textPrimary,
+    backgroundColor: IOS_COLORS.background,
+    fontSize: 17,
+  },
+  saveBtn: {
+    height: IOS_TOUCH.primaryButtonHeight,
+    borderRadius: IOS_RADIUS.md,
+    backgroundColor: IOS_COLORS.primary,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    marginTop: 24,
+  },
+  saveBtnText: {
+    color: IOS_COLORS.textOnPrimary,
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  cancelBtn: {
+    minHeight: IOS_TOUCH.minHeight,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 8,
+  },
+  cancelBtnText: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  disabled: {
+    opacity: 0.65,
   },
 });

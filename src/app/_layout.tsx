@@ -30,6 +30,7 @@ export default function RootLayout() {
           <Stack.Screen name="deudas" />
           <Stack.Screen name="abonos" />
           <Stack.Screen name="cuenta" />
+          <Stack.Screen name="asistente" />
         </Stack>
       </AuthGate>
     </ThemeProvider>

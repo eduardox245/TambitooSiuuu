@@ -1,21 +1,26 @@
-
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  TouchableOpacity,
-  TextInput,
-  Modal,
-  Alert,
   ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
   RefreshControl,
-  StatusBar,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import * as Haptics from 'expo-haptics';
+
+import { AnimatedPressable } from '@/components/animated-pressable';
+import { IosScreenHeader } from '@/components/ios-screen-header';
+import { IOS_COLORS, IOS_RADIUS, IOS_TOUCH } from '@/constants/colors';
 import { supabase } from '@/lib/supabase';
 
 type Cliente = {
@@ -52,26 +57,7 @@ type AbonoConDatos = Abono & {
   productoNombre: string;
 };
 
-const COLORS = {
-  purple: '#652A91',
-  darkPurple: '#54316F',
-  lightPurple: '#E8D8F3',
-  palePurple: '#F5EEFA',
-  pastelPurple: '#C9A9E0',
-  yellow: '#FFD044',
-  white: '#FFFFFF',
-  background: '#F7F2FA',
-  text: '#30223B',
-  gray: '#887D91',
-  border: '#E8DDEF',
-  green: '#239B56',
-  greenLight: '#E8F6ED',
-  red: '#B45A83',
-  redLight: '#FBEAF0',
-};
-
-const moneda = (valor: number) =>
-  `S/ ${Number(valor || 0).toFixed(2)}`;
+const moneda = (valor: number) => `S/ ${Number(valor || 0).toFixed(2)}`;
 
 const formatearFecha = (fecha: string | null) => {
   if (!fecha) return 'Fecha no disponible';
@@ -86,10 +72,7 @@ const formatearFecha = (fecha: string | null) => {
   }
 
   const fechaConvertida = new Date(fecha);
-
-  if (Number.isNaN(fechaConvertida.getTime())) {
-    return fecha;
-  }
+  if (Number.isNaN(fechaConvertida.getTime())) return fecha;
 
   return fechaConvertida.toLocaleString('es-PE', {
     timeZone: 'America/Lima',
@@ -104,13 +87,13 @@ const formatearFecha = (fecha: string | null) => {
 
 export default function AbonosScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
 
   const [cargando, setCargando] = useState(true);
   const [actualizando, setActualizando] = useState(false);
 
   const [deudas, setDeudas] = useState<DeudaConDatos[]>([]);
   const [historial, setHistorial] = useState<AbonoConDatos[]>([]);
-
   const [busqueda, setBusqueda] = useState('');
 
   const [modalVisible, setModalVisible] = useState(false);
@@ -121,42 +104,30 @@ export default function AbonosScreen() {
   const [observacion, setObservacion] = useState('');
   const [guardando, setGuardando] = useState(false);
 
-  const cargarDatos = useCallback(async () => {
+  const obtenerDatos = useCallback(async () => {
     try {
-      const { data: authData, error: authError } =
-        await supabase.auth.getUser();
-
+      const { data: authData, error: authError } = await supabase.auth.getUser();
       if (authError || !authData.user) {
         Alert.alert('Sesión no disponible', 'Inicia sesión nuevamente.');
-        router.replace('/login');
+        router.back();
         return;
       }
 
       const user = authData.user;
 
-      const [clientesResult, deudasResult, abonosResult] =
-        await Promise.all([
-          supabase
-            .from('deudores')
-            .select('id,nombre')
-            .eq('owner_id', user.id),
-
-          supabase
-            .from('deudas')
-            .select(
-              'id,deudor_id,producto,cantidad,precio,fecha_anotacion'
-            )
-            .eq('owner_id', user.id)
-            .order('fecha_anotacion', { ascending: false }),
-
-          supabase
-            .from('abonos')
-            .select(
-              'id,deudor_id,monto,fecha_abono,observacion,deuda_id'
-            )
-            .eq('owner_id', user.id)
-            .order('fecha_abono', { ascending: false }),
-        ]);
+      const [clientesResult, deudasResult, abonosResult] = await Promise.all([
+        supabase.from('deudores').select('id,nombre').eq('owner_id', user.id),
+        supabase
+          .from('deudas')
+          .select('id,deudor_id,producto,cantidad,precio,fecha_anotacion')
+          .eq('owner_id', user.id)
+          .order('fecha_anotacion', { ascending: false }),
+        supabase
+          .from('abonos')
+          .select('id,deudor_id,monto,fecha_abono,observacion,deuda_id')
+          .eq('owner_id', user.id)
+          .order('fecha_abono', { ascending: false }),
+      ]);
 
       if (clientesResult.error) throw clientesResult.error;
       if (deudasResult.error) throw deudasResult.error;
@@ -167,55 +138,40 @@ export default function AbonosScreen() {
       const abonosOriginales = (abonosResult.data || []) as Abono[];
 
       const mapaClientes = new Map<number, string>();
-      clientes.forEach((cliente) => {
-        mapaClientes.set(cliente.id, cliente.nombre);
-      });
+      clientes.forEach((c) => mapaClientes.set(c.id, c.nombre));
 
       const mapaProductos = new Map<number, string>();
-      deudasOriginales.forEach((deuda) => {
-        mapaProductos.set(deuda.id, deuda.producto);
+      deudasOriginales.forEach((d) => mapaProductos.set(d.id, d.producto));
+
+      const deudasProcesadas: DeudaConDatos[] = deudasOriginales.map((deuda) => {
+        const totalAbonado = abonosOriginales
+          .filter((a) => a.deuda_id === deuda.id)
+          .reduce((total, a) => total + Number(a.monto || 0), 0);
+
+        const precio = Number(deuda.precio || 0);
+        const saldo = Math.max(0, precio - totalAbonado);
+
+        return {
+          ...deuda,
+          precio,
+          clienteNombre: mapaClientes.get(deuda.deudor_id) || 'Cliente',
+          abonado: totalAbonado,
+          saldo,
+        };
       });
 
-      const deudasProcesadas: DeudaConDatos[] = deudasOriginales.map(
-        (deuda) => {
-          const totalAbonado = abonosOriginales
-            .filter((abono) => abono.deuda_id === deuda.id)
-            .reduce(
-              (total, abono) => total + Number(abono.monto || 0),
-              0
-            );
-
-          const precio = Number(deuda.precio || 0);
-          const saldo = Math.max(0, precio - totalAbonado);
-
-          return {
-            ...deuda,
-            precio,
-            clienteNombre:
-              mapaClientes.get(deuda.deudor_id) || 'Cliente no disponible',
-            abonado: totalAbonado,
-            saldo,
-          };
-        }
-      );
-
-      const historialProcesado: AbonoConDatos[] = abonosOriginales.map(
-        (abono) => ({
-          ...abono,
-          monto: Number(abono.monto || 0),
-          clienteNombre:
-            mapaClientes.get(abono.deudor_id) || 'Cliente no disponible',
-          productoNombre: abono.deuda_id
-            ? mapaProductos.get(abono.deuda_id) ||
-              'Deuda no disponible'
-            : 'Abono anterior sin deuda vinculada',
-        })
-      );
+      const historialProcesado: AbonoConDatos[] = abonosOriginales.map((abono) => ({
+        ...abono,
+        monto: Number(abono.monto || 0),
+        clienteNombre: mapaClientes.get(abono.deudor_id) || 'Cliente',
+        productoNombre: abono.deuda_id
+          ? mapaProductos.get(abono.deuda_id) || 'Deuda no disponible'
+          : 'Abono anterior sin deuda vinculada',
+      }));
 
       setDeudas(deudasProcesadas);
       setHistorial(historialProcesado);
     } catch (error: any) {
-      console.error('Error cargando abonos:', error);
       Alert.alert(
         'Error',
         error?.message || 'No se pudieron cargar los abonos.'
@@ -227,58 +183,54 @@ export default function AbonosScreen() {
   }, [router]);
 
   useEffect(() => {
-    cargarDatos();
-  }, [cargarDatos]);
+    let activo = true;
+    const iniciar = async () => {
+      await Promise.resolve();
+      if (activo) await obtenerDatos();
+    };
+    void iniciar();
+    return () => {
+      activo = false;
+    };
+  }, [obtenerDatos]);
 
   const totalAbonado = useMemo(
-    () =>
-      historial.reduce(
-        (total, abono) => total + Number(abono.monto || 0),
-        0
-      ),
+    () => historial.reduce((t, a) => t + Number(a.monto || 0), 0),
     [historial]
   );
 
   const deudasPendientes = useMemo(
-    () => deudas.filter((deuda) => deuda.saldo > 0.009),
+    () => deudas.filter((d) => d.saldo > 0.009),
     [deudas]
   );
 
   const totalPendiente = useMemo(
-    () =>
-      deudasPendientes.reduce(
-        (total, deuda) => total + deuda.saldo,
-        0
-      ),
+    () => deudasPendientes.reduce((t, d) => t + d.saldo, 0),
     [deudasPendientes]
   );
 
   const deudasFiltradas = useMemo(() => {
     const texto = busqueda.trim().toLowerCase();
-
     if (!texto) return deudasPendientes;
-
     return deudasPendientes.filter(
-      (deuda) =>
-        deuda.clienteNombre.toLowerCase().includes(texto) ||
-        deuda.producto.toLowerCase().includes(texto)
+      (d) =>
+        d.clienteNombre.toLowerCase().includes(texto) ||
+        d.producto.toLowerCase().includes(texto)
     );
   }, [deudasPendientes, busqueda]);
 
   const deudasParaModal = useMemo(() => {
     const texto = busquedaModal.trim().toLowerCase();
-
     if (!texto) return deudasPendientes;
-
     return deudasPendientes.filter(
-      (deuda) =>
-        deuda.clienteNombre.toLowerCase().includes(texto) ||
-        deuda.producto.toLowerCase().includes(texto)
+      (d) =>
+        d.clienteNombre.toLowerCase().includes(texto) ||
+        d.producto.toLowerCase().includes(texto)
     );
   }, [deudasPendientes, busquedaModal]);
 
-  const abrirModal = () => {
-    setDeudaSeleccionada(null);
+  const abrirModal = (deuda?: DeudaConDatos) => {
+    setDeudaSeleccionada(deuda ?? null);
     setMonto('');
     setObservacion('');
     setBusquedaModal('');
@@ -287,17 +239,11 @@ export default function AbonosScreen() {
 
   const cerrarModal = () => {
     if (guardando) return;
-
     setModalVisible(false);
     setDeudaSeleccionada(null);
     setMonto('');
     setObservacion('');
     setBusquedaModal('');
-  };
-
-  const seleccionarDeuda = (deuda: DeudaConDatos) => {
-    setDeudaSeleccionada(deuda);
-    setMonto('');
   };
 
   const registrarAbono = async () => {
@@ -307,7 +253,6 @@ export default function AbonosScreen() {
     }
 
     const montoNumerico = Number(monto.replace(',', '.'));
-
     if (!monto.trim() || !Number.isFinite(montoNumerico) || montoNumerico <= 0) {
       Alert.alert('Monto inválido', 'Ingresa un monto mayor a cero.');
       return;
@@ -323,13 +268,9 @@ export default function AbonosScreen() {
 
     try {
       setGuardando(true);
-
-      const { data: authData, error: authError } =
-        await supabase.auth.getUser();
-
+      const { data: authData, error: authError } = await supabase.auth.getUser();
       if (authError || !authData.user) {
         Alert.alert('Sesión no disponible', 'Inicia sesión nuevamente.');
-        router.replace('/login');
         return;
       }
 
@@ -343,20 +284,22 @@ export default function AbonosScreen() {
 
       if (error) throw error;
 
-      setModalVisible(false);
-      setDeudaSeleccionada(null);
-      setMonto('');
-      setObservacion('');
-      setBusquedaModal('');
+      const nombreCliente = deudaSeleccionada.clienteNombre;
+      cerrarModal();
+      setActualizando(true);
+      await obtenerDatos();
 
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
       Alert.alert(
         '¡Abono registrado!',
-        `Se registró ${moneda(montoNumerico)} para ${deudaSeleccionada.clienteNombre}.`
+        `Se registró ${moneda(montoNumerico)} para ${nombreCliente}.`
       );
-
-      await cargarDatos();
     } catch (error: any) {
-      console.error('Error registrando abono:', error);
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      }
       Alert.alert(
         'No se pudo registrar',
         error?.message || 'Inténtalo nuevamente.'
@@ -366,167 +309,161 @@ export default function AbonosScreen() {
     }
   };
 
-  const confirmarAbono = (abono: AbonoConDatos) => {
+  const verDetalleAbono = (abono: AbonoConDatos) => {
     Alert.alert(
       'Detalle del abono',
-      `Cliente: ${abono.clienteNombre}\n\nProducto: ${abono.productoNombre}\n\nMonto: ${moneda(abono.monto)}\n\nFecha: ${formatearFecha(abono.fecha_abono)}\n\nObservación: ${abono.observacion || 'Sin observación'}`,
+      `Cliente: ${abono.clienteNombre}\n\nCompra: ${abono.productoNombre}\n\nMonto: ${moneda(
+        abono.monto
+      )}\n\nFecha: ${formatearFecha(abono.fecha_abono)}\n\nObservación: ${
+        abono.observacion || 'Sin observación'
+      }`,
       [{ text: 'Cerrar', style: 'cancel' }]
     );
   };
 
-  const refrescar = () => {
-    setActualizando(true);
-    cargarDatos();
-  };
-
-  if (cargando) {
-    return (
-      <SafeAreaView style={styles.loadingContainer}>
-        <StatusBar barStyle="dark-content" backgroundColor={COLORS.background} />
-        <ActivityIndicator size="large" color={COLORS.purple} />
-        <Text style={styles.loadingText}>Cargando abonos...</Text>
-      </SafeAreaView>
-    );
-  }
-
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor={COLORS.background} />
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+      <StatusBar style="dark" />
 
-      <ScrollView
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={actualizando}
-            onRefresh={refrescar}
-            tintColor={COLORS.purple}
-          />
-        }
-        contentContainerStyle={styles.scrollContent}
-      >
-        <View style={styles.header}>
-          <TouchableOpacity
-            style={styles.backButton}
-            onPress={() => router.back()}
-          >
-            <Ionicons name="arrow-back" size={22} color={COLORS.darkPurple} />
-          </TouchableOpacity>
+      <IosScreenHeader
+        title="Abonos"
+        subtitle="Pagos recibidos de clientes"
+        badgeNumber={deudasPendientes.length}
+        badgeLabel="Pend."
+      />
 
-          <View style={styles.headerTextContainer}>
-            <Text style={styles.headerTitle}>Abonos</Text>
-            <Text style={styles.headerSubtitle}>
-              Controla los pagos de tus clientes
-            </Text>
-          </View>
-
-          <View style={styles.headerIcon}>
-            <Ionicons name="wallet-outline" size={23} color={COLORS.purple} />
-          </View>
+      {cargando ? (
+        <View style={styles.centerBox}>
+          <ActivityIndicator size="large" color={IOS_COLORS.primary} />
+          <Text style={styles.loadingText}>Cargando abonos...</Text>
         </View>
-
-        <View style={styles.summaryContainer}>
-          <View style={[styles.summaryCard, styles.paidCard]}>
-            <View style={styles.summaryIconGreen}>
-              <Ionicons name="checkmark-circle-outline" size={21} color={COLORS.green} />
-            </View>
-            <Text style={styles.summaryLabel}>Total abonado</Text>
-            <Text style={styles.summaryAmountGreen}>
-              {moneda(totalAbonado)}
-            </Text>
-            <Text style={styles.summaryDescription}>
-              Pagos recibidos
-            </Text>
-          </View>
-
-          <View style={[styles.summaryCard, styles.pendingCard]}>
-            <View style={styles.summaryIconPurple}>
-              <Ionicons name="time-outline" size={21} color={COLORS.purple} />
-            </View>
-            <Text style={styles.summaryLabel}>Por cobrar</Text>
-            <Text style={styles.summaryAmountPurple}>
-              {moneda(totalPendiente)}
-            </Text>
-            <Text style={styles.summaryDescription}>
-              Saldo pendiente
-            </Text>
-          </View>
-        </View>
-
-        <TouchableOpacity
-          style={styles.newButton}
-          onPress={abrirModal}
-          activeOpacity={0.85}
+      ) : (
+        <ScrollView
+          style={styles.body}
+          contentContainerStyle={[
+            styles.content,
+            { paddingBottom: Math.max(insets.bottom, 24) + 16 },
+          ]}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          refreshControl={
+            <RefreshControl
+              refreshing={actualizando}
+              onRefresh={() => {
+                setActualizando(true);
+                void obtenerDatos();
+              }}
+              tintColor={IOS_COLORS.primary}
+              colors={[IOS_COLORS.primary]}
+            />
+          }
         >
-          <View style={styles.newButtonIcon}>
-            <Ionicons name="add" size={24} color={COLORS.darkPurple} />
-          </View>
-          <View style={styles.newButtonTextContainer}>
-            <Text style={styles.newButtonTitle}>Registrar nuevo abono</Text>
-            <Text style={styles.newButtonSubtitle}>
-              Añade un pago de un cliente
-            </Text>
-          </View>
-          <Ionicons name="chevron-forward" size={20} color={COLORS.white} />
-        </TouchableOpacity>
-
-        <View style={styles.sectionHeader}>
-          <View>
-            <Text style={styles.sectionTitle}>Deudas pendientes</Text>
-            <Text style={styles.sectionSubtitle}>
-              Clientes que todavía tienen saldo por pagar
-            </Text>
-          </View>
-          <View style={styles.countBadge}>
-            <Text style={styles.countBadgeText}>
-              {deudasPendientes.length}
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.searchContainer}>
-          <Ionicons name="search-outline" size={20} color={COLORS.gray} />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Buscar cliente o producto..."
-            placeholderTextColor={COLORS.gray}
-            value={busqueda}
-            onChangeText={setBusqueda}
-          />
-          {busqueda.length > 0 && (
-            <TouchableOpacity onPress={() => setBusqueda('')}>
-              <Ionicons name="close-circle" size={19} color={COLORS.gray} />
-            </TouchableOpacity>
-          )}
-        </View>
-
-        {deudasFiltradas.length === 0 ? (
-          <View style={styles.emptyCard}>
-            <View style={styles.emptyIcon}>
-              <Ionicons
-                name={busqueda ? 'search-outline' : 'checkmark-done-outline'}
-                size={34}
-                color={COLORS.purple}
-              />
+          {/* Resumen claro */}
+          <View style={styles.summaryRow}>
+            <View style={styles.summaryCard}>
+              <View style={styles.summaryIconGreen}>
+                <Ionicons
+                  name="checkmark-circle-outline"
+                  size={24}
+                  color={IOS_COLORS.success}
+                />
+              </View>
+              <Text style={styles.summaryLabel}>Total abonado</Text>
+              <Text style={styles.summaryAmountGreen}>
+                {moneda(totalAbonado)}
+              </Text>
             </View>
-            <Text style={styles.emptyTitle}>
-              {busqueda ? 'No encontramos resultados' : '¡Todo al día!'}
-            </Text>
-            <Text style={styles.emptyDescription}>
-              {busqueda
-                ? 'Prueba buscando otro cliente o producto.'
-                : 'No tienes deudas pendientes por cobrar.'}
-            </Text>
+
+            <View style={styles.summaryCard}>
+              <View style={styles.summaryIconPurple}>
+                <Ionicons
+                  name="time-outline"
+                  size={24}
+                  color={IOS_COLORS.primary}
+                />
+              </View>
+              <Text style={styles.summaryLabel}>Por cobrar</Text>
+              <Text style={styles.summaryAmountPurple}>
+                {moneda(totalPendiente)}
+              </Text>
+            </View>
           </View>
-        ) : (
-          <View style={styles.debtsList}>
-            {deudasFiltradas.map((deuda) => (
+
+          {/* Botón grande Registrar abono */}
+          <AnimatedPressable
+            style={styles.addMainButton}
+            haptic="medium"
+            onPress={() => abrirModal()}
+          >
+            <Ionicons
+              name="cash-outline"
+              size={24}
+              color={IOS_COLORS.textOnPrimary}
+            />
+            <Text style={styles.addMainButtonText}>Registrar nuevo abono</Text>
+          </AnimatedPressable>
+
+          {/* Buscador */}
+          <View style={styles.searchBox}>
+            <Ionicons name="search" size={20} color={IOS_COLORS.textSecondary} />
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Buscar cliente o producto..."
+              placeholderTextColor={IOS_COLORS.textTertiary}
+              value={busqueda}
+              onChangeText={setBusqueda}
+              returnKeyType="search"
+            />
+            {busqueda.length > 0 && (
+              <AnimatedPressable
+                style={styles.clearBtn}
+                haptic="light"
+                onPress={() => setBusqueda('')}
+              >
+                <Ionicons
+                  name="close-circle"
+                  size={24}
+                  color={IOS_COLORS.textTertiary}
+                />
+              </AnimatedPressable>
+            )}
+          </View>
+
+          <Text style={styles.sectionTitle}>Deudas pendientes</Text>
+          <Text style={styles.sectionSubtitle}>
+            Toca &quot;Registrar abono&quot; en cualquier deuda
+          </Text>
+
+          {deudasFiltradas.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <View style={styles.emptyIconBox}>
+                <Ionicons
+                  name={busqueda ? 'search-outline' : 'checkmark-done-outline'}
+                  size={34}
+                  color={IOS_COLORS.primary}
+                />
+              </View>
+              <Text style={styles.emptyTitle}>
+                {busqueda ? 'No encontramos resultados' : '¡Todo al día!'}
+              </Text>
+              <Text style={styles.emptyDesc}>
+                {busqueda
+                  ? 'Prueba buscando otro cliente o producto.'
+                  : 'No tienes deudas pendientes por cobrar.'}
+              </Text>
+            </View>
+          ) : (
+            deudasFiltradas.map((deuda) => (
               <View key={deuda.id} style={styles.debtCard}>
                 <View style={styles.debtTop}>
-                  <View style={styles.clientAvatar}>
-                    <Ionicons name="person-outline" size={20} color={COLORS.purple} />
+                  <View style={styles.avatar}>
+                    <Ionicons
+                      name="person-outline"
+                      size={22}
+                      color={IOS_COLORS.primary}
+                    />
                   </View>
-
-                  <View style={styles.debtInfo}>
+                  <View style={styles.flex}>
                     <Text style={styles.clientName} numberOfLines={1}>
                       {deuda.clienteNombre}
                     </Text>
@@ -535,89 +472,77 @@ export default function AbonosScreen() {
                       {deuda.cantidad ? ` · ${deuda.cantidad}` : ''}
                     </Text>
                   </View>
-
                   <View style={styles.pendingBadge}>
                     <Text style={styles.pendingBadgeText}>Pendiente</Text>
                   </View>
                 </View>
 
-                <View style={styles.debtDivider} />
+                <View style={styles.divider} />
 
-                <View style={styles.debtAmounts}>
-                  <View style={styles.amountColumn}>
+                <View style={styles.amountsRow}>
+                  <View style={styles.flex}>
                     <Text style={styles.amountLabel}>Deuda</Text>
                     <Text style={styles.amountValue}>
                       {moneda(deuda.precio)}
                     </Text>
                   </View>
-
-                  <View style={styles.amountColumn}>
+                  <View style={styles.flex}>
                     <Text style={styles.amountLabel}>Abonado</Text>
-                    <Text style={styles.amountValueGreen}>
+                    <Text style={styles.paidValue}>
                       {moneda(deuda.abonado)}
                     </Text>
                   </View>
-
-                  <View style={styles.amountColumn}>
+                  <View style={styles.flex}>
                     <Text style={styles.amountLabel}>Saldo</Text>
-                    <Text style={styles.amountValuePurple}>
+                    <Text style={styles.saldoValue}>
                       {moneda(deuda.saldo)}
                     </Text>
                   </View>
                 </View>
 
-                <TouchableOpacity
-                  style={styles.debtButton}
-                  onPress={() => {
-                    setDeudaSeleccionada(deuda);
-                    setMonto('');
-                    setObservacion('');
-                    setBusquedaModal('');
-                    setModalVisible(true);
-                  }}
-                  activeOpacity={0.85}
+                <AnimatedPressable
+                  style={styles.debtBtn}
+                  haptic="medium"
+                  onPress={() => abrirModal(deuda)}
                 >
-                  <Ionicons name="add-circle-outline" size={19} color={COLORS.white} />
-                  <Text style={styles.debtButtonText}>Registrar abono</Text>
-                </TouchableOpacity>
+                  <Ionicons
+                    name="add-circle-outline"
+                    size={22}
+                    color={IOS_COLORS.textOnPrimary}
+                  />
+                  <Text style={styles.debtBtnText}>Registrar abono</Text>
+                </AnimatedPressable>
               </View>
-            ))}
-          </View>
-        )}
+            ))
+          )}
 
-        <View style={styles.historyHeader}>
-          <View>
-            <Text style={styles.sectionTitle}>Historial de abonos</Text>
-            <Text style={styles.sectionSubtitle}>
-              Todos los pagos que has recibido
-            </Text>
-          </View>
-          <View style={styles.historyIcon}>
-            <Ionicons name="receipt-outline" size={20} color={COLORS.purple} />
-          </View>
-        </View>
+          <Text style={styles.sectionTitle}>Historial de abonos</Text>
+          <Text style={styles.sectionSubtitle}>
+            Toca un pago para ver su detalle
+          </Text>
 
-        {historial.length === 0 ? (
-          <View style={styles.emptyHistory}>
-            <Ionicons name="receipt-outline" size={30} color={COLORS.pastelPurple} />
-            <Text style={styles.emptyHistoryText}>
-              Todavía no tienes abonos registrados.
-            </Text>
-          </View>
-        ) : (
-          <View style={styles.historyList}>
-            {historial.map((abono) => (
-              <TouchableOpacity
+          {historial.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <Text style={styles.emptyDesc}>
+                Todavía no tienes abonos registrados.
+              </Text>
+            </View>
+          ) : (
+            historial.map((abono) => (
+              <AnimatedPressable
                 key={abono.id}
                 style={styles.historyCard}
-                onPress={() => confirmarAbono(abono)}
-                activeOpacity={0.8}
+                haptic="light"
+                onPress={() => verDetalleAbono(abono)}
               >
-                <View style={styles.historyPaymentIcon}>
-                  <Ionicons name="cash-outline" size={21} color={COLORS.green} />
+                <View style={styles.historyIcon}>
+                  <Ionicons
+                    name="cash-outline"
+                    size={22}
+                    color={IOS_COLORS.success}
+                  />
                 </View>
-
-                <View style={styles.historyInfo}>
+                <View style={styles.flex}>
                   <Text style={styles.historyClient} numberOfLines={1}>
                     {abono.clienteNombre}
                   </Text>
@@ -628,206 +553,190 @@ export default function AbonosScreen() {
                     {formatearFecha(abono.fecha_abono)}
                   </Text>
                 </View>
+                <Text style={styles.historyAmount}>
+                  + {moneda(abono.monto)}
+                </Text>
+              </AnimatedPressable>
+            ))
+          )}
+        </ScrollView>
+      )}
 
-                <View style={styles.historyAmountContainer}>
-                  <Text style={styles.historyAmount}>
-                    + {moneda(abono.monto)}
-                  </Text>
-                  <Ionicons name="chevron-forward" size={16} color={COLORS.gray} />
-                </View>
-              </TouchableOpacity>
-            ))}
-          </View>
-        )}
-
-        <View style={styles.bottomSpace} />
-      </ScrollView>
-
+      {/* Modal Registrar Abono */}
       <Modal
         visible={modalVisible}
         animationType="slide"
         transparent
+        statusBarTranslucent
         onRequestClose={cerrarModal}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.modalContent}>
-            <View style={styles.modalHandle} />
-
-            <View style={styles.modalHeader}>
-              <View>
-                <Text style={styles.modalTitle}>Registrar abono</Text>
-                <Text style={styles.modalSubtitle}>
-                  Registra el pago de tu cliente
-                </Text>
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            style={styles.modalKeyboard}
+          >
+            <View
+              style={[
+                styles.modalSheet,
+                { paddingBottom: Math.max(insets.bottom, 20) + 8 },
+              ]}
+            >
+              <View style={styles.modalHandle} />
+              <View style={styles.modalHeader}>
+                <View style={styles.flex}>
+                  <Text style={styles.modalTitle}>Registrar abono</Text>
+                  <Text style={styles.modalSubtitle}>
+                    Anota el pago de tu cliente
+                  </Text>
+                </View>
+                <AnimatedPressable
+                  style={styles.closeBtn}
+                  haptic="light"
+                  onPress={cerrarModal}
+                  disabled={guardando}
+                >
+                  <Ionicons name="close" size={24} color={IOS_COLORS.textPrimary} />
+                </AnimatedPressable>
               </View>
 
-              <TouchableOpacity
-                style={styles.modalClose}
-                onPress={cerrarModal}
-                disabled={guardando}
-              >
-                <Ionicons name="close" size={22} color={COLORS.darkPurple} />
-              </TouchableOpacity>
-            </View>
-
-            {!deudaSeleccionada ? (
-              <>
-                <Text style={styles.fieldLabel}>Selecciona una deuda</Text>
-
-                <View style={styles.modalSearch}>
-                  <Ionicons name="search-outline" size={19} color={COLORS.gray} />
-                  <TextInput
-                    style={styles.modalSearchInput}
-                    placeholder="Buscar cliente o producto..."
-                    placeholderTextColor={COLORS.gray}
-                    value={busquedaModal}
-                    onChangeText={setBusquedaModal}
-                  />
-                </View>
-
+              {!deudaSeleccionada ? (
                 <ScrollView
-                  style={styles.modalDebtList}
                   keyboardShouldPersistTaps="handled"
                   showsVerticalScrollIndicator={false}
                 >
-                  {deudasParaModal.length === 0 ? (
-                    <Text style={styles.modalEmptyText}>
-                      No hay deudas pendientes disponibles.
-                    </Text>
-                  ) : (
-                    deudasParaModal.map((deuda) => (
-                      <TouchableOpacity
-                        key={deuda.id}
-                        style={styles.modalDebtItem}
-                        onPress={() => seleccionarDeuda(deuda)}
-                      >
-                        <View style={styles.modalDebtIcon}>
-                          <Ionicons
-                            name="person-outline"
-                            size={19}
-                            color={COLORS.purple}
-                          />
-                        </View>
-
-                        <View style={styles.modalDebtInfo}>
-                          <Text style={styles.modalDebtClient}>
-                            {deuda.clienteNombre}
-                          </Text>
-                          <Text style={styles.modalDebtProduct}>
-                            {deuda.producto}
-                          </Text>
-                          <Text style={styles.modalDebtBalance}>
-                            Saldo: {moneda(deuda.saldo)}
-                          </Text>
-                        </View>
-
-                        <Ionicons
-                          name="chevron-forward"
-                          size={19}
-                          color={COLORS.gray}
-                        />
-                      </TouchableOpacity>
-                    ))
-                  )}
-                </ScrollView>
-              </>
-            ) : (
-              <ScrollView
-                showsVerticalScrollIndicator={false}
-                keyboardShouldPersistTaps="handled"
-              >
-                <Text style={styles.fieldLabel}>Deuda seleccionada</Text>
-
-                <View style={styles.selectedDebt}>
-                  <View style={styles.selectedDebtIcon}>
+                  <Text style={styles.label}>Elige la deuda a pagar</Text>
+                  <View style={styles.searchBox}>
                     <Ionicons
-                      name="person-outline"
-                      size={21}
-                      color={COLORS.purple}
+                      name="search"
+                      size={20}
+                      color={IOS_COLORS.primary}
+                    />
+                    <TextInput
+                      style={styles.searchInput}
+                      placeholder="Buscar cliente o producto..."
+                      placeholderTextColor={IOS_COLORS.textTertiary}
+                      value={busquedaModal}
+                      onChangeText={setBusquedaModal}
                     />
                   </View>
 
-                  <View style={styles.selectedDebtInfo}>
-                    <Text style={styles.selectedDebtClient}>
+                  <View style={{ marginTop: 12 }}>
+                    {deudasParaModal.length === 0 ? (
+                      <Text style={styles.emptyDesc}>
+                        No hay deudas pendientes disponibles.
+                      </Text>
+                    ) : (
+                      deudasParaModal.map((d) => (
+                        <AnimatedPressable
+                          key={d.id}
+                          style={styles.selectDebtCard}
+                          haptic="selection"
+                          onPress={() => {
+                            setDeudaSeleccionada(d);
+                            setMonto('');
+                          }}
+                        >
+                          <View style={styles.flex}>
+                            <Text style={styles.clientName}>
+                              {d.clienteNombre}
+                            </Text>
+                            <Text style={styles.productName}>{d.producto}</Text>
+                          </View>
+                          <Text style={styles.saldoValue}>
+                            {moneda(d.saldo)}
+                          </Text>
+                        </AnimatedPressable>
+                      ))
+                    )}
+                  </View>
+                </ScrollView>
+              ) : (
+                <ScrollView
+                  keyboardShouldPersistTaps="handled"
+                  showsVerticalScrollIndicator={false}
+                >
+                  <View style={styles.selectedDebtBox}>
+                    <Text style={styles.clientName}>
                       {deudaSeleccionada.clienteNombre}
                     </Text>
-                    <Text style={styles.selectedDebtProduct}>
+                    <Text style={styles.productName}>
                       {deudaSeleccionada.producto}
                     </Text>
-                    <Text style={styles.selectedDebtBalance}>
+                    <Text style={styles.saldoBig}>
                       Saldo pendiente: {moneda(deudaSeleccionada.saldo)}
                     </Text>
                   </View>
 
-                  <TouchableOpacity
-                    onPress={() => {
-                      setDeudaSeleccionada(null);
-                      setMonto('');
-                      setObservacion('');
-                    }}
-                  >
-                    <Ionicons name="create-outline" size={21} color={COLORS.purple} />
-                  </TouchableOpacity>
-                </View>
-
-                <Text style={styles.fieldLabel}>Monto del abono</Text>
-
-                <View style={styles.amountInputContainer}>
-                  <Text style={styles.currencySymbol}>S/</Text>
+                  <Text style={styles.label}>Monto que paga (S/)</Text>
                   <TextInput
-                    style={styles.amountInput}
-                    placeholder="0.00"
-                    placeholderTextColor={COLORS.gray}
-                    keyboardType="decimal-pad"
+                    style={styles.input}
+                    placeholder="Ej. 10.00"
+                    placeholderTextColor={IOS_COLORS.textTertiary}
                     value={monto}
                     onChangeText={setMonto}
+                    keyboardType="decimal-pad"
                   />
-                </View>
 
-                <Text style={styles.availableBalance}>
-                  Máximo a abonar: {moneda(deudaSeleccionada.saldo)}
-                </Text>
+                  <AnimatedPressable
+                    style={styles.payFullBtn}
+                    haptic="selection"
+                    onPress={() =>
+                      setMonto(deudaSeleccionada.saldo.toFixed(2))
+                    }
+                  >
+                    <Ionicons
+                      name="checkmark-done-outline"
+                      size={20}
+                      color={IOS_COLORS.primaryDark}
+                    />
+                    <Text style={styles.payFullText}>
+                      Pagar todo ({moneda(deudaSeleccionada.saldo)})
+                    </Text>
+                  </AnimatedPressable>
 
-                <Text style={styles.fieldLabel}>Observación (opcional)</Text>
+                  <Text style={styles.label}>Observación (opcional)</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Ej. Pagó con Yape o efectivo"
+                    placeholderTextColor={IOS_COLORS.textTertiary}
+                    value={observacion}
+                    onChangeText={setObservacion}
+                  />
 
-                <TextInput
-                  style={styles.observationInput}
-                  placeholder="Ej. Pago en efectivo..."
-                  placeholderTextColor={COLORS.gray}
-                  value={observacion}
-                  onChangeText={setObservacion}
-                  multiline
-                  numberOfLines={3}
-                  textAlignVertical="top"
-                />
+                  <AnimatedPressable
+                    style={[styles.saveBtn, guardando && styles.disabled]}
+                    haptic="medium"
+                    onPress={registrarAbono}
+                    disabled={guardando}
+                  >
+                    {guardando ? (
+                      <ActivityIndicator color={IOS_COLORS.textOnPrimary} />
+                    ) : (
+                      <>
+                        <Ionicons
+                          name="checkmark-circle-outline"
+                          size={22}
+                          color={IOS_COLORS.textOnPrimary}
+                        />
+                        <Text style={styles.saveBtnText}>Guardar abono</Text>
+                      </>
+                    )}
+                  </AnimatedPressable>
 
-                <TouchableOpacity
-                  style={[
-                    styles.saveButton,
-                    guardando && styles.disabledButton,
-                  ]}
-                  onPress={registrarAbono}
-                  disabled={guardando}
-                  activeOpacity={0.85}
-                >
-                  {guardando ? (
-                    <ActivityIndicator color={COLORS.white} />
-                  ) : (
-                    <>
-                      <Ionicons
-                        name="checkmark-circle-outline"
-                        size={21}
-                        color={COLORS.white}
-                      />
-                      <Text style={styles.saveButtonText}>
-                        Guardar abono
-                      </Text>
-                    </>
-                  )}
-                </TouchableOpacity>
-              </ScrollView>
-            )}
-          </View>
+                  <AnimatedPressable
+                    style={styles.cancelBtn}
+                    haptic="light"
+                    onPress={() => setDeudaSeleccionada(null)}
+                    disabled={guardando}
+                  >
+                    <Text style={styles.cancelBtnText}>
+                      Elegir otra deuda
+                    </Text>
+                  </AnimatedPressable>
+                </ScrollView>
+              )}
+            </View>
+          </KeyboardAvoidingView>
         </View>
       </Modal>
     </SafeAreaView>
@@ -835,612 +744,339 @@ export default function AbonosScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
+  flex: { flex: 1 },
+  safeArea: { flex: 1, backgroundColor: IOS_COLORS.background },
+  body: {
     flex: 1,
-    backgroundColor: COLORS.background,
+    backgroundColor: IOS_COLORS.background,
   },
-  loadingContainer: {
+  centerBox: {
     flex: 1,
-    backgroundColor: COLORS.background,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  loadingText: {
-    marginTop: 12,
-    color: COLORS.gray,
-    fontSize: 14,
-  },
-  scrollContent: {
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 25,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 22,
-  },
-  backButton: {
-    width: 43,
-    height: 43,
-    borderRadius: 15,
-    backgroundColor: COLORS.white,
+    backgroundColor: IOS_COLORS.background,
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.border,
+    gap: 14,
   },
-  headerTextContainer: {
-    flex: 1,
-    marginLeft: 13,
-  },
-  headerTitle: {
-    fontSize: 23,
-    fontWeight: '800',
-    color: COLORS.text,
-  },
-  headerSubtitle: {
-    fontSize: 12,
-    color: COLORS.gray,
-    marginTop: 2,
-  },
-  headerIcon: {
-    width: 43,
-    height: 43,
-    borderRadius: 15,
-    backgroundColor: COLORS.lightPurple,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  summaryContainer: {
-    flexDirection: 'row',
-    gap: 12,
-    marginBottom: 17,
-  },
+  loadingText: { color: IOS_COLORS.textSecondary, fontSize: 16, fontWeight: '600' },
+  content: { paddingHorizontal: 18, paddingTop: 20 },
+  summaryRow: { flexDirection: 'row', gap: 12, marginBottom: 16 },
   summaryCard: {
     flex: 1,
-    padding: 15,
-    borderRadius: 20,
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.lg,
+    padding: 16,
     borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  paidCard: {
-    backgroundColor: COLORS.white,
-  },
-  pendingCard: {
-    backgroundColor: COLORS.palePurple,
+    borderColor: IOS_COLORS.border,
   },
   summaryIconGreen: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
-    backgroundColor: COLORS.greenLight,
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: IOS_COLORS.successSoft,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 11,
+    marginBottom: 10,
   },
   summaryIconPurple: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
-    backgroundColor: COLORS.lightPurple,
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: IOS_COLORS.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 11,
+    marginBottom: 10,
   },
-  summaryLabel: {
-    fontSize: 12,
-    color: COLORS.gray,
-    fontWeight: '600',
-  },
+  summaryLabel: { color: IOS_COLORS.textSecondary, fontSize: 14, fontWeight: '700' },
   summaryAmountGreen: {
-    fontSize: 19,
-    fontWeight: '800',
-    color: COLORS.green,
-    marginTop: 5,
+    color: IOS_COLORS.success,
+    fontSize: 20,
+    fontWeight: '900',
+    marginTop: 4,
   },
   summaryAmountPurple: {
-    fontSize: 19,
-    fontWeight: '800',
-    color: COLORS.purple,
-    marginTop: 5,
-  },
-  summaryDescription: {
-    fontSize: 10,
-    color: COLORS.gray,
+    color: IOS_COLORS.primary,
+    fontSize: 20,
+    fontWeight: '900',
     marginTop: 4,
   },
-  newButton: {
-    backgroundColor: COLORS.purple,
-    borderRadius: 18,
-    padding: 14,
+  addMainButton: {
+    height: IOS_TOUCH.primaryButtonHeight,
+    borderRadius: IOS_RADIUS.md,
+    backgroundColor: IOS_COLORS.primary,
     flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 27,
-  },
-  newButtonIcon: {
-    width: 42,
-    height: 42,
-    borderRadius: 14,
-    backgroundColor: COLORS.yellow,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 10,
+    marginBottom: 16,
   },
-  newButtonTextContainer: {
-    flex: 1,
-    marginLeft: 12,
-  },
-  newButtonTitle: {
-    fontSize: 14,
-    color: COLORS.white,
-    fontWeight: '800',
-  },
-  newButtonSubtitle: {
-    fontSize: 11,
-    color: '#E8D8F3',
-    marginTop: 3,
-  },
-  sectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 14,
-  },
-  sectionTitle: {
+  addMainButtonText: {
+    color: IOS_COLORS.textOnPrimary,
     fontSize: 18,
     fontWeight: '800',
-    color: COLORS.text,
   },
-  sectionSubtitle: {
-    fontSize: 11,
-    color: COLORS.gray,
-    marginTop: 4,
-  },
-  countBadge: {
-    minWidth: 30,
-    height: 30,
-    borderRadius: 11,
-    paddingHorizontal: 8,
-    backgroundColor: COLORS.lightPurple,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  countBadgeText: {
-    color: COLORS.purple,
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  searchContainer: {
+  searchBox: {
+    height: 48,
+    backgroundColor: IOS_COLORS.searchFill,
+    borderRadius: 14,
+    paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.white,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 14,
-    paddingHorizontal: 13,
-    height: 48,
-    marginBottom: 15,
   },
   searchInput: {
     flex: 1,
-    marginLeft: 9,
-    fontSize: 13,
-    color: COLORS.text,
+    color: IOS_COLORS.textPrimary,
+    fontSize: 17,
+    marginLeft: 10,
+  },
+  clearBtn: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  sectionTitle: {
+    color: IOS_COLORS.textPrimary,
+    fontSize: 22,
+    fontWeight: '800',
+    marginTop: 22,
+  },
+  sectionSubtitle: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 15,
+    marginTop: 3,
+    marginBottom: 14,
   },
   emptyCard: {
-    backgroundColor: COLORS.white,
-    borderRadius: 19,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 25,
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.lg,
+    padding: 24,
     alignItems: 'center',
-    marginBottom: 25,
+    borderWidth: 1,
+    borderColor: IOS_COLORS.border,
   },
-  emptyIcon: {
-    width: 62,
-    height: 62,
-    borderRadius: 22,
-    backgroundColor: COLORS.palePurple,
+  emptyIconBox: {
+    width: 68,
+    height: 68,
+    borderRadius: 20,
+    backgroundColor: IOS_COLORS.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 12,
   },
-  emptyTitle: {
+  emptyTitle: { color: IOS_COLORS.textPrimary, fontSize: 19, fontWeight: '800' },
+  emptyDesc: {
+    color: IOS_COLORS.textSecondary,
     fontSize: 16,
-    fontWeight: '800',
-    color: COLORS.text,
-  },
-  emptyDescription: {
-    fontSize: 12,
-    color: COLORS.gray,
     textAlign: 'center',
     marginTop: 6,
-    lineHeight: 18,
-  },
-  debtsList: {
-    gap: 13,
-    marginBottom: 27,
+    lineHeight: 22,
   },
   debtCard: {
-    backgroundColor: COLORS.white,
-    borderRadius: 19,
-    padding: 15,
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.lg,
+    padding: 18,
+    marginBottom: 14,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: IOS_COLORS.border,
   },
-  debtTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  clientAvatar: {
-    width: 42,
-    height: 42,
-    borderRadius: 14,
-    backgroundColor: COLORS.palePurple,
+  debtTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  avatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 15,
+    backgroundColor: IOS_COLORS.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  debtInfo: {
-    flex: 1,
-    marginLeft: 10,
-  },
-  clientName: {
-    fontSize: 14,
-    color: COLORS.text,
-    fontWeight: '800',
-  },
-  productName: {
-    fontSize: 11,
-    color: COLORS.gray,
-    marginTop: 4,
-  },
+  clientName: { color: IOS_COLORS.textPrimary, fontSize: 18, fontWeight: '800' },
+  productName: { color: IOS_COLORS.textSecondary, fontSize: 15, marginTop: 2 },
   pendingBadge: {
-    backgroundColor: '#FFF5D9',
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-    borderRadius: 9,
+    backgroundColor: IOS_COLORS.accentSoft,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: IOS_RADIUS.full,
   },
   pendingBadgeText: {
-    color: '#A97813',
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  debtDivider: {
-    height: 1,
-    backgroundColor: COLORS.border,
-    marginVertical: 14,
-  },
-  debtAmounts: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 14,
-  },
-  amountColumn: {
-    flex: 1,
-  },
-  amountLabel: {
-    color: COLORS.gray,
-    fontSize: 10,
-    marginBottom: 5,
-  },
-  amountValue: {
-    fontSize: 12,
-    color: COLORS.text,
-    fontWeight: '700',
-  },
-  amountValueGreen: {
-    fontSize: 12,
-    color: COLORS.green,
-    fontWeight: '700',
-  },
-  amountValuePurple: {
-    fontSize: 12,
-    color: COLORS.purple,
+    color: IOS_COLORS.accentDark,
+    fontSize: 13,
     fontWeight: '800',
   },
-  debtButton: {
-    height: 42,
-    borderRadius: 12,
-    backgroundColor: COLORS.purple,
+  divider: {
+    height: 1,
+    backgroundColor: IOS_COLORS.separator,
+    marginVertical: 14,
+  },
+  amountsRow: { flexDirection: 'row', gap: 8 },
+  amountLabel: { color: IOS_COLORS.textSecondary, fontSize: 13, fontWeight: '600' },
+  amountValue: {
+    color: IOS_COLORS.textPrimary,
+    fontSize: 16,
+    fontWeight: '800',
+    marginTop: 3,
+  },
+  paidValue: {
+    color: IOS_COLORS.success,
+    fontSize: 16,
+    fontWeight: '800',
+    marginTop: 3,
+  },
+  saldoValue: {
+    color: IOS_COLORS.danger,
+    fontSize: 17,
+    fontWeight: '900',
+    marginTop: 3,
+  },
+  debtBtn: {
+    minHeight: IOS_TOUCH.buttonHeight,
+    backgroundColor: IOS_COLORS.primary,
+    borderRadius: IOS_RADIUS.sm,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
+    marginTop: 14,
   },
-  debtButtonText: {
-    color: COLORS.white,
-    fontSize: 12,
+  debtBtnText: {
+    color: IOS_COLORS.textOnPrimary,
+    fontSize: 16,
     fontWeight: '800',
-  },
-  historyHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 14,
-  },
-  historyIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 13,
-    backgroundColor: COLORS.lightPurple,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  emptyHistory: {
-    backgroundColor: COLORS.white,
-    borderRadius: 17,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    padding: 23,
-    alignItems: 'center',
-  },
-  emptyHistoryText: {
-    color: COLORS.gray,
-    fontSize: 12,
-    marginTop: 10,
-    textAlign: 'center',
-  },
-  historyList: {
-    gap: 10,
   },
   historyCard: {
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.md,
+    padding: 16,
+    marginBottom: 10,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.white,
-    borderRadius: 16,
-    padding: 13,
+    gap: 12,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: IOS_COLORS.border,
   },
-  historyPaymentIcon: {
-    width: 41,
-    height: 41,
-    borderRadius: 13,
-    backgroundColor: COLORS.greenLight,
+  historyIcon: {
+    width: 46,
+    height: 46,
+    borderRadius: 14,
+    backgroundColor: IOS_COLORS.successSoft,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  historyInfo: {
-    flex: 1,
-    marginLeft: 11,
-  },
-  historyClient: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: COLORS.text,
-  },
-  historyProduct: {
-    fontSize: 11,
-    color: COLORS.gray,
-    marginTop: 3,
-  },
-  historyDate: {
-    fontSize: 10,
-    color: COLORS.gray,
-    marginTop: 4,
-  },
-  historyAmountContainer: {
-    alignItems: 'flex-end',
-    gap: 5,
-    marginLeft: 5,
-  },
-  historyAmount: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: COLORS.green,
-  },
-  bottomSpace: {
-    height: 25,
-  },
+  historyClient: { color: IOS_COLORS.textPrimary, fontSize: 17, fontWeight: '800' },
+  historyProduct: { color: IOS_COLORS.textSecondary, fontSize: 15, marginTop: 2 },
+  historyDate: { color: IOS_COLORS.textTertiary, fontSize: 13, marginTop: 3 },
+  historyAmount: { color: IOS_COLORS.success, fontSize: 17, fontWeight: '900' },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(35, 20, 45, 0.48)',
+    backgroundColor: IOS_COLORS.overlay,
     justifyContent: 'flex-end',
   },
-  modalContent: {
-    backgroundColor: COLORS.background,
-    borderTopLeftRadius: 27,
-    borderTopRightRadius: 27,
-    paddingHorizontal: 21,
-    paddingTop: 11,
-    paddingBottom: 28,
-    maxHeight: '88%',
+  modalKeyboard: { maxHeight: '92%' },
+  modalSheet: {
+    backgroundColor: IOS_COLORS.surface,
+    borderTopLeftRadius: IOS_RADIUS.xl,
+    borderTopRightRadius: IOS_RADIUS.xl,
+    paddingHorizontal: 22,
+    paddingTop: 12,
+    maxHeight: '100%',
   },
   modalHandle: {
-    width: 42,
+    width: 44,
     height: 5,
-    borderRadius: 5,
-    backgroundColor: COLORS.pastelPurple,
+    borderRadius: 3,
+    backgroundColor: IOS_COLORS.border,
     alignSelf: 'center',
-    marginBottom: 18,
+    marginBottom: 16,
   },
   modalHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 20,
-  },
-  modalTitle: {
-    fontSize: 21,
-    color: COLORS.text,
-    fontWeight: '800',
-  },
-  modalSubtitle: {
-    fontSize: 12,
-    color: COLORS.gray,
-    marginTop: 4,
-  },
-  modalClose: {
-    width: 37,
-    height: 37,
-    borderRadius: 12,
-    backgroundColor: COLORS.lightPurple,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  fieldLabel: {
-    fontSize: 13,
-    color: COLORS.text,
-    fontWeight: '800',
-    marginBottom: 9,
-    marginTop: 5,
-  },
-  modalSearch: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: COLORS.white,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 13,
-    height: 46,
-    paddingHorizontal: 12,
-    marginBottom: 12,
-  },
-  modalSearchInput: {
-    flex: 1,
-    marginLeft: 8,
-    color: COLORS.text,
-    fontSize: 13,
-  },
-  modalDebtList: {
-    maxHeight: 350,
-  },
-  modalEmptyText: {
-    textAlign: 'center',
-    color: COLORS.gray,
-    fontSize: 12,
-    padding: 25,
-  },
-  modalDebtItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: COLORS.white,
-    borderRadius: 14,
-    padding: 12,
-    marginBottom: 9,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-  modalDebtIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: COLORS.palePurple,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  modalDebtInfo: {
-    flex: 1,
-    marginLeft: 10,
-  },
-  modalDebtClient: {
-    color: COLORS.text,
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  modalDebtProduct: {
-    color: COLORS.gray,
-    fontSize: 11,
-    marginTop: 3,
-  },
-  modalDebtBalance: {
-    color: COLORS.purple,
-    fontSize: 11,
-    fontWeight: '800',
-    marginTop: 4,
-  },
-  selectedDebt: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: COLORS.white,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 15,
-    padding: 13,
-    marginBottom: 17,
-  },
-  selectedDebtIcon: {
-    width: 41,
-    height: 41,
-    borderRadius: 13,
-    backgroundColor: COLORS.palePurple,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  selectedDebtInfo: {
-    flex: 1,
-    marginLeft: 10,
-  },
-  selectedDebtClient: {
-    color: COLORS.text,
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  selectedDebtProduct: {
-    color: COLORS.gray,
-    fontSize: 11,
-    marginTop: 3,
-  },
-  selectedDebtBalance: {
-    color: COLORS.purple,
-    fontSize: 11,
-    fontWeight: '800',
-    marginTop: 4,
-  },
-  amountInputContainer: {
-    height: 57,
-    backgroundColor: COLORS.white,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 14,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 15,
-  },
-  currencySymbol: {
-    color: COLORS.purple,
-    fontSize: 18,
-    fontWeight: '800',
-    marginRight: 10,
-  },
-  amountInput: {
-    flex: 1,
-    color: COLORS.text,
-    fontSize: 20,
-    fontWeight: '800',
-  },
-  availableBalance: {
-    color: COLORS.gray,
-    fontSize: 11,
-    marginTop: 7,
     marginBottom: 14,
   },
-  observationInput: {
-    minHeight: 80,
-    backgroundColor: COLORS.white,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 14,
-    padding: 13,
-    color: COLORS.text,
-    fontSize: 13,
-    marginBottom: 18,
+  modalTitle: { color: IOS_COLORS.textPrimary, fontSize: 24, fontWeight: '800' },
+  modalSubtitle: { color: IOS_COLORS.textSecondary, fontSize: 15, marginTop: 3 },
+  closeBtn: {
+    width: IOS_TOUCH.minHeight,
+    height: IOS_TOUCH.minHeight,
+    borderRadius: IOS_RADIUS.full,
+    backgroundColor: IOS_COLORS.surfaceMuted,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  saveButton: {
-    height: 51,
-    backgroundColor: COLORS.purple,
-    borderRadius: 15,
+  label: {
+    color: IOS_COLORS.textPrimary,
+    fontSize: 16,
+    fontWeight: '700',
+    marginTop: 14,
+    marginBottom: 8,
+  },
+  selectDebtCard: {
+    backgroundColor: IOS_COLORS.background,
+    borderRadius: IOS_RADIUS.md,
+    padding: 14,
+    marginBottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: IOS_COLORS.border,
+    gap: 10,
+  },
+  selectedDebtBox: {
+    backgroundColor: IOS_COLORS.primaryTint,
+    borderRadius: IOS_RADIUS.md,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: IOS_COLORS.border,
+  },
+  saldoBig: {
+    color: IOS_COLORS.danger,
+    fontSize: 18,
+    fontWeight: '800',
+    marginTop: 8,
+  },
+  input: {
+    height: IOS_TOUCH.inputHeight,
+    borderRadius: IOS_RADIUS.sm,
+    borderWidth: 1.5,
+    borderColor: IOS_COLORS.border,
+    paddingHorizontal: 16,
+    color: IOS_COLORS.textPrimary,
+    backgroundColor: IOS_COLORS.background,
+    fontSize: 17,
+  },
+  payFullBtn: {
+    minHeight: IOS_TOUCH.minHeight,
+    backgroundColor: IOS_COLORS.primarySoft,
+    borderRadius: IOS_RADIUS.sm,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 9,
+    gap: 8,
+    marginTop: 10,
   },
-  disabledButton: {
-    opacity: 0.65,
-  },
-  saveButtonText: {
-    color: COLORS.white,
-    fontSize: 14,
+  payFullText: {
+    color: IOS_COLORS.primaryDark,
+    fontSize: 16,
     fontWeight: '800',
   },
+  saveBtn: {
+    height: IOS_TOUCH.primaryButtonHeight,
+    backgroundColor: IOS_COLORS.primary,
+    borderRadius: IOS_RADIUS.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    marginTop: 22,
+  },
+  saveBtnText: {
+    color: IOS_COLORS.textOnPrimary,
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  cancelBtn: {
+    minHeight: IOS_TOUCH.minHeight,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 8,
+  },
+  cancelBtnText: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  disabled: { opacity: 0.65 },
 });

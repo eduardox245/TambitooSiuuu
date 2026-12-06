@@ -1,17 +1,23 @@
-
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  View,
-  Text,
-  ScrollView,
-  TouchableOpacity,
-  StyleSheet,
   ActivityIndicator,
   Alert,
   Linking,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
+import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+
+import { AnimatedPressable } from '@/components/animated-pressable';
+import { IosScreenHeader } from '@/components/ios-screen-header';
+import { ProductImage } from '@/components/product-image';
+import { IOS_COLORS, IOS_RADIUS, IOS_TOUCH } from '@/constants/colors';
 import { supabase } from '@/lib/supabase';
 
 type Cliente = {
@@ -45,28 +51,12 @@ type Abono = {
   observacion: string | null;
 };
 
-const C = {
-  morado: '#652A91',
-  oscuro: '#54316F',
-  claro: '#E8D8F3',
-  suave: '#F5EEFA',
-  pastel: '#C9A9E0',
-  amarillo: '#FFD044',
-  blanco: '#FFFFFF',
-  fondo: '#F7F2FA',
-  texto: '#30223B',
-  gris: '#887D91',
-  borde: '#E8DDEF',
-  verdeWhatsApp: '#25D366',
-  rojo: '#B45A83',
-};
+const WHATSAPP_GREEN = '#25D366';
 
-const dinero = (valor: number) =>
-  `S/ ${Number(valor || 0).toFixed(2)}`;
+const dinero = (valor: number) => `S/ ${Number(valor || 0).toFixed(2)}`;
 
 const fechaCompleta = (fecha: string | null) => {
   if (!fecha) return 'Fecha no disponible';
-
   const date = new Date(fecha);
   if (Number.isNaN(date.getTime())) return 'Fecha no disponible';
 
@@ -83,22 +73,15 @@ const fechaCompleta = (fecha: string | null) => {
 
 const obtenerTelefono = (telefono: string | null) => {
   if (!telefono?.trim()) return null;
-
   let numero = telefono.replace(/\D/g, '');
-
-  if (numero.length === 9) {
-    numero = `51${numero}`;
-  }
-
-  if (numero.length !== 11 || !numero.startsWith('51')) {
-    return null;
-  }
-
+  if (numero.length === 9) numero = `51${numero}`;
+  if (numero.length !== 11 || !numero.startsWith('51')) return null;
   return numero;
 };
 
 export default function DetalleClienteScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { clienteId } = useLocalSearchParams<{ clienteId: string }>();
 
   const [cliente, setCliente] = useState<Cliente | null>(null);
@@ -106,11 +89,10 @@ export default function DetalleClienteScreen() {
   const [articulos, setArticulos] = useState<Articulo[]>([]);
   const [abonos, setAbonos] = useState<Abono[]>([]);
   const [cargando, setCargando] = useState(true);
+  const [refrescando, setRefrescando] = useState(false);
 
-  const cargarCuenta = useCallback(async () => {
+  const obtenerCuenta = useCallback(async () => {
     try {
-      setCargando(true);
-
       const {
         data: { user },
         error: authError,
@@ -120,9 +102,7 @@ export default function DetalleClienteScreen() {
       if (!user) throw new Error('Inicia sesión nuevamente.');
 
       const id = Number(clienteId);
-      if (!Number.isFinite(id)) {
-        throw new Error('El cliente no es válido.');
-      }
+      if (!Number.isFinite(id)) throw new Error('El cliente no es válido.');
 
       const { data: clienteData, error: clienteError } = await supabase
         .from('deudores')
@@ -143,7 +123,7 @@ export default function DetalleClienteScreen() {
       if (deudasError) throw deudasError;
 
       const listaDeudas = (deudasData || []) as Deuda[];
-      const ids = listaDeudas.map(d => d.id);
+      const ids = listaDeudas.map((d) => d.id);
 
       let listaArticulos: Articulo[] = [];
       let listaAbonos: Abono[] = [];
@@ -155,7 +135,6 @@ export default function DetalleClienteScreen() {
             .select('id,deuda_id,producto,cantidad,precio')
             .eq('owner_id', user.id)
             .in('deuda_id', ids),
-
           supabase
             .from('abonos')
             .select('id,deuda_id,monto,fecha_abono,observacion')
@@ -178,35 +157,42 @@ export default function DetalleClienteScreen() {
     } catch (error: any) {
       Alert.alert(
         'Error',
-        error.message || 'No se pudo cargar la cuenta del cliente.',
+        error?.message || 'No se pudo cargar la cuenta del cliente.',
         [{ text: 'Volver', onPress: () => router.back() }]
       );
     } finally {
       setCargando(false);
+      setRefrescando(false);
     }
   }, [clienteId, router]);
 
   useEffect(() => {
-    cargarCuenta();
-  }, [cargarCuenta]);
+    let activo = true;
+    const iniciar = async () => {
+      await Promise.resolve();
+      if (activo) await obtenerCuenta();
+    };
+    void iniciar();
+    return () => {
+      activo = false;
+    };
+  }, [obtenerCuenta]);
 
   const totalComprado = deudas.reduce(
     (suma, deuda) => suma + Number(deuda.precio || 0),
     0
   );
-
   const totalAbonado = abonos.reduce(
     (suma, abono) => suma + Number(abono.monto || 0),
     0
   );
-
   const saldoPendiente = Math.max(0, totalComprado - totalAbonado);
 
   const abonosDeDeuda = (deudaId: number) =>
-    abonos.filter(abono => abono.deuda_id === deudaId);
+    abonos.filter((abono) => abono.deuda_id === deudaId);
 
   const articulosDeDeuda = (deudaId: number) =>
-    articulos.filter(articulo => articulo.deuda_id === deudaId);
+    articulos.filter((articulo) => articulo.deuda_id === deudaId);
 
   const totalAbonadoDeDeuda = (deudaId: number) =>
     abonosDeDeuda(deudaId).reduce(
@@ -214,23 +200,16 @@ export default function DetalleClienteScreen() {
       0
     );
 
-  const formatearCantidad = (cantidad: string | null) => {
-    if (!cantidad?.trim()) return '';
-    return cantidad.trim();
-  };
+  const formatearCantidad = (cantidad: string | null) =>
+    cantidad?.trim() ? cantidad.trim() : '';
 
-  // WhatsApp de una compra individual: saludo, productos, cantidades y precios.
   const enviarCompraWhatsApp = async (deuda: Deuda) => {
     if (!cliente?.telefono?.trim()) {
-      Alert.alert(
-        'Sin teléfono',
-        'Este cliente no tiene un número registrado.'
-      );
+      Alert.alert('Sin teléfono', 'Este cliente no tiene un número registrado.');
       return;
     }
 
     const telefono = obtenerTelefono(cliente.telefono);
-
     if (!telefono) {
       Alert.alert(
         'Número no válido',
@@ -240,26 +219,25 @@ export default function DetalleClienteScreen() {
     }
 
     const productosCompra = articulosDeDeuda(deuda.id);
-
-    const lineasProductos = productosCompra.length > 0
-      ? productosCompra.map(articulo => {
-          const cantidad = formatearCantidad(articulo.cantidad);
-
-          return `• ${articulo.producto}${
-            cantidad ? ` — ${cantidad}` : ''
-          } — ${dinero(Number(articulo.precio))}`;
-        })
-      : [
-          `• ${deuda.producto}${
-            formatearCantidad(deuda.cantidad)
-              ? ` — ${formatearCantidad(deuda.cantidad)}`
-              : ''
-          } — ${dinero(Number(deuda.precio))}`,
-        ];
+    const lineasProductos =
+      productosCompra.length > 0
+        ? productosCompra.map((articulo) => {
+            const cant = formatearCantidad(articulo.cantidad);
+            return `• ${articulo.producto}${cant ? ` — ${cant}` : ''} — ${dinero(
+              Number(articulo.precio)
+            )}`;
+          })
+        : [
+            `• ${deuda.producto}${
+              formatearCantidad(deuda.cantidad)
+                ? ` — ${formatearCantidad(deuda.cantidad)}`
+                : ''
+            } — ${dinero(Number(deuda.precio))}`,
+          ];
 
     const mensaje = `mas ${lineasProductos
-  .map(linea => linea.replace(/^• /, '').replace(/ — /g, ' '))
-  .join(', ')}`;
+      .map((linea) => linea.replace(/^• /, '').replace(/ — /g, ' '))
+      .join(', ')}`;
 
     const url = `https://wa.me/${telefono}?text=${encodeURIComponent(mensaje)}`;
 
@@ -268,23 +246,18 @@ export default function DetalleClienteScreen() {
     } catch {
       Alert.alert(
         'No se pudo abrir WhatsApp',
-        'Comprueba que WhatsApp esté instalado o disponible en tu dispositivo.'
+        'Comprueba que WhatsApp esté instalado en tu iPhone.'
       );
     }
   };
 
-  // WhatsApp general con el estado de cuenta completo.
   const enviarWhatsApp = async () => {
     if (!cliente?.telefono?.trim()) {
-      Alert.alert(
-        'Sin teléfono',
-        'Este cliente no tiene un número registrado.'
-      );
+      Alert.alert('Sin teléfono', 'Este cliente no tiene un número registrado.');
       return;
     }
 
     const telefono = obtenerTelefono(cliente.telefono);
-
     if (!telefono) {
       Alert.alert(
         'Número no válido',
@@ -294,17 +267,15 @@ export default function DetalleClienteScreen() {
     }
 
     const comprasTexto = deudas
-      .filter(deuda => {
-        const abonado = totalAbonadoDeDeuda(deuda.id);
-        return Number(deuda.precio) - abonado > 0.009;
-      })
+      .filter((deuda) => Number(deuda.precio) - totalAbonadoDeDeuda(deuda.id) > 0.009)
       .map((deuda, index) => {
         const saldo = Math.max(
           0,
           Number(deuda.precio) - totalAbonadoDeDeuda(deuda.id)
         );
-
-        return `${index + 1}. ${fechaCompleta(deuda.fecha_anotacion)}\n   ${dinero(saldo)} pendiente`;
+        return `${index + 1}. ${fechaCompleta(deuda.fecha_anotacion)}\n   ${dinero(
+          saldo
+        )} pendiente`;
       });
 
     const mensaje = [
@@ -329,525 +300,517 @@ export default function DetalleClienteScreen() {
     } catch {
       Alert.alert(
         'No se pudo abrir WhatsApp',
-        'Comprueba que WhatsApp esté instalado o disponible en tu dispositivo.'
+        'Comprueba que WhatsApp esté instalado en tu iPhone.'
       );
     }
   };
 
-  if (cargando) {
-    return (
-      <SafeAreaView style={styles.safe}>
-        <View style={styles.loading}>
-          <ActivityIndicator size="large" color={C.morado} />
+  return (
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+      <StatusBar style="dark" />
+
+      <IosScreenHeader
+        title="Estado de cuenta"
+        subtitle={cliente ? cliente.nombre : 'Historial completo'}
+      />
+
+      {cargando ? (
+        <View style={styles.centerBox}>
+          <ActivityIndicator size="large" color={IOS_COLORS.primary} />
           <Text style={styles.loadingText}>Cargando cuenta del cliente...</Text>
         </View>
-      </SafeAreaView>
-    );
-  }
-
-  if (!cliente) {
-    return (
-      <SafeAreaView style={styles.safe}>
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => router.back()}
+      ) : !cliente ? (
+        <View style={styles.centerBox}>
+          <Text style={styles.emptyTitle}>No se encontró este cliente.</Text>
+        </View>
+      ) : (
+        <ScrollView
+          style={styles.body}
+          contentContainerStyle={[
+            styles.content,
+            { paddingBottom: Math.max(insets.bottom, 24) + 16 },
+          ]}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={refrescando}
+              onRefresh={() => {
+                setRefrescando(true);
+                void obtenerCuenta();
+              }}
+              tintColor={IOS_COLORS.primary}
+              colors={[IOS_COLORS.primary]}
+            />
+          }
         >
-          <Text style={styles.backText}>‹ Volver</Text>
-        </TouchableOpacity>
-        <Text style={styles.emptyText}>No se encontró este cliente.</Text>
-      </SafeAreaView>
-    );
-  }
-
-  return (
-    <SafeAreaView style={styles.safe}>
-      <View style={styles.header}>
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => router.back()}
-        >
-          <Text style={styles.backText}>‹ Volver</Text>
-        </TouchableOpacity>
-
-        <Text style={styles.headerTitle}>Estado de cuenta</Text>
-        <Text style={styles.headerSubtitle}>Historial completo de compras</Text>
-      </View>
-
-      <ScrollView
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
-      >
-        <View style={styles.clientCard}>
-          <View style={styles.clientTop}>
-            <View style={styles.avatar}>
-              <Text style={styles.avatarText}>
-                {cliente.nombre.charAt(0).toUpperCase()}
-              </Text>
-            </View>
-
-            <View style={{ flex: 1 }}>
-              <Text style={styles.clientName}>{cliente.nombre}</Text>
-              <Text style={styles.clientPhone}>
-                {cliente.telefono || 'Sin teléfono registrado'}
-              </Text>
-            </View>
-          </View>
-
-          <View style={styles.summary}>
-            <Text style={styles.summaryLabel}>DEBE ACTUALMENTE</Text>
-            <Text style={styles.summaryBalance}>{dinero(saldoPendiente)}</Text>
-
-            <View style={styles.summaryDivider} />
-
-            <View style={styles.summaryRow}>
-              <View style={styles.summaryItem}>
-                <Text style={styles.smallLabel}>Total comprado</Text>
-                <Text style={styles.summaryValue}>
-                  {dinero(totalComprado)}
+          {/* Tarjeta principal del cliente */}
+          <View style={styles.clientCard}>
+            <View style={styles.clientTop}>
+              <View style={styles.avatar}>
+                <Text style={styles.avatarText}>
+                  {cliente.nombre.charAt(0).toUpperCase()}
                 </Text>
               </View>
-              <View style={styles.summaryItem}>
-                <Text style={styles.smallLabel}>Total abonado</Text>
-                <Text style={styles.summaryPaid}>
-                  {dinero(totalAbonado)}
+              <View style={styles.flex}>
+                <Text style={styles.clientName}>{cliente.nombre}</Text>
+                <Text style={styles.clientPhone}>
+                  {cliente.telefono || 'Sin teléfono registrado'}
                 </Text>
               </View>
             </View>
+
+            <View style={styles.summaryBox}>
+              <Text style={styles.summaryLabel}>DEBE ACTUALMENTE</Text>
+              <Text style={styles.summaryBalance}>
+                {dinero(saldoPendiente)}
+              </Text>
+
+              <View style={styles.summaryDivider} />
+
+              <View style={styles.summaryRow}>
+                <View style={styles.flex}>
+                  <Text style={styles.smallLabel}>Total comprado</Text>
+                  <Text style={styles.summaryValue}>
+                    {dinero(totalComprado)}
+                  </Text>
+                </View>
+                <View style={styles.flex}>
+                  <Text style={styles.smallLabel}>Total abonado</Text>
+                  <Text style={styles.summaryPaid}>
+                    {dinero(totalAbonado)}
+                  </Text>
+                </View>
+              </View>
+            </View>
+
+            {cliente.telefono?.trim() ? (
+              <AnimatedPressable
+                style={styles.whatsappBtn}
+                haptic="medium"
+                onPress={enviarWhatsApp}
+              >
+                <Ionicons
+                  name="logo-whatsapp"
+                  size={22}
+                  color={IOS_COLORS.textOnPrimary}
+                />
+                <Text style={styles.whatsappBtnText}>
+                  Enviar estado de cuenta por WhatsApp
+                </Text>
+              </AnimatedPressable>
+            ) : (
+              <View style={styles.noPhoneBox}>
+                <Ionicons
+                  name="information-circle-outline"
+                  size={22}
+                  color={IOS_COLORS.textSecondary}
+                />
+                <Text style={styles.noPhoneText}>
+                  Agrega un teléfono en Clientes para enviar el estado de cuenta
+                  por WhatsApp.
+                </Text>
+              </View>
+            )}
           </View>
 
-          {cliente.telefono?.trim() ? (
-            <TouchableOpacity
-              style={styles.whatsappButton}
-              onPress={enviarWhatsApp}
-            >
-              <Text style={styles.whatsappIcon}>●</Text>
-              <Text style={styles.whatsappText}>
-                Enviar estado de cuenta por WhatsApp
+          <Text style={styles.sectionTitle}>Todas las compras</Text>
+          <Text style={styles.sectionSubtitle}>
+            {deudas.length}{' '}
+            {deudas.length === 1 ? 'compra registrada' : 'compras registradas'}
+          </Text>
+
+          {deudas.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <Text style={styles.emptyTitle}>Todavía no hay compras</Text>
+              <Text style={styles.emptyDesc}>
+                Cuando registres una compra para este cliente, aparecerá aquí.
               </Text>
-            </TouchableOpacity>
+            </View>
           ) : (
-            <View style={styles.noPhone}>
-              <Text style={styles.noPhoneText}>
-                Registra un teléfono en Clientes para enviar el estado de
-                cuenta por WhatsApp.
-              </Text>
-            </View>
-          )}
-        </View>
+            deudas.map((deuda, index) => {
+              const productosCompra = articulosDeDeuda(deuda.id);
+              const abonado = totalAbonadoDeDeuda(deuda.id);
+              const total = Number(deuda.precio || 0);
+              const saldo = Math.max(0, total - abonado);
+              const porcentaje =
+                total > 0 ? Math.min(100, (abonado / total) * 100) : 0;
+              const pagado = saldo <= 0.009;
 
-        <View style={styles.sectionHeader}>
-          <View>
-            <Text style={styles.sectionTitle}>Todas las compras</Text>
-            <Text style={styles.sectionSubtitle}>
-              {deudas.length}{' '}
-              {deudas.length === 1
-                ? 'compra registrada'
-                : 'compras registradas'}
-            </Text>
-          </View>
-        </View>
-
-        {deudas.length === 0 ? (
-          <View style={styles.emptyCard}>
-            <Text style={styles.emptyTitle}>Todavía no hay compras</Text>
-            <Text style={styles.emptyDescription}>
-              Cuando registres una compra para este cliente, aparecerá aquí.
-            </Text>
-          </View>
-        ) : (
-          deudas.map((deuda, index) => {
-            const productosCompra = articulosDeDeuda(deuda.id);
-            const abonado = totalAbonadoDeDeuda(deuda.id);
-            const total = Number(deuda.precio || 0);
-            const saldo = Math.max(0, total - abonado);
-            const porcentaje =
-              total > 0 ? Math.min(100, (abonado / total) * 100) : 0;
-
-            return (
-              <View key={deuda.id} style={styles.purchaseCard}>
-                <View style={styles.purchaseHeader}>
-                  <View style={styles.purchaseNumber}>
-                    <Text style={styles.purchaseNumberText}>
-                      #{deudas.length - index}
-                    </Text>
-                  </View>
-
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.purchaseTitle}>Compra</Text>
-                    <Text style={styles.purchaseDate}>
-                      {fechaCompleta(deuda.fecha_anotacion)}
-                    </Text>
-                  </View>
-
-                  <View
-                    style={[
-                      styles.status,
-                      saldo <= 0.009
-                        ? styles.statusPaid
-                        : styles.statusPending,
-                    ]}
-                  >
-                    <Text
+              return (
+                <View key={deuda.id} style={styles.purchaseCard}>
+                  <View style={styles.purchaseHeader}>
+                    <View style={styles.purchaseNum}>
+                      <Text style={styles.purchaseNumText}>
+                        #{deudas.length - index}
+                      </Text>
+                    </View>
+                    <View style={styles.flex}>
+                      <Text style={styles.purchaseTitle}>Compra</Text>
+                      <Text style={styles.purchaseDate}>
+                        {fechaCompleta(deuda.fecha_anotacion)}
+                      </Text>
+                    </View>
+                    <View
                       style={[
-                        styles.statusText,
-                        saldo <= 0.009
-                          ? styles.statusTextPaid
-                          : styles.statusTextPending,
+                        styles.statusBadge,
+                        pagado ? styles.statusPaid : styles.statusPending,
                       ]}
                     >
-                      {saldo <= 0.009 ? 'Pagado' : 'Pendiente'}
-                    </Text>
+                      <Text
+                        style={[
+                          styles.statusText,
+                          pagado
+                            ? styles.statusTextPaid
+                            : styles.statusTextPending,
+                        ]}
+                      >
+                        {pagado ? 'Pagado' : 'Pendiente'}
+                      </Text>
+                    </View>
                   </View>
-                </View>
 
-                <View style={styles.productsDivider} />
+                  <View style={styles.divider} />
 
-                <Text style={styles.productsTitle}>
-                  Productos de esta compra
-                </Text>
+                  <Text style={styles.productsHeading}>
+                    Productos de esta compra
+                  </Text>
 
-                {productosCompra.length > 0 ? (
-                  productosCompra.map(articulo => (
-                    <View key={articulo.id} style={styles.productRow}>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.productName}>
-                          {articulo.producto}
-                        </Text>
-                        <Text style={styles.productQuantity}>
-                          {articulo.cantidad || 'Cantidad no especificada'}
+                  {productosCompra.length > 0 ? (
+                    productosCompra.map((articulo) => (
+                      <View key={articulo.id} style={styles.productRow}>
+                        <ProductImage
+                          productName={articulo.producto}
+                          size={44}
+                          borderRadius={10}
+                        />
+                        <View style={[styles.flex, { marginLeft: 12 }]}>
+                          <Text style={styles.productName}>
+                            {articulo.producto}
+                          </Text>
+                          <Text style={styles.productQty}>
+                            {articulo.cantidad || 'Cantidad no especificada'}
+                          </Text>
+                        </View>
+                        <Text style={styles.productPrice}>
+                          {dinero(Number(articulo.precio))}
                         </Text>
                       </View>
-                      <Text style={styles.productPrice}>
-                        {dinero(Number(articulo.precio))}
-                      </Text>
+                    ))
+                  ) : (
+                    <View style={styles.productRow}>
+                      <ProductImage
+                        productName={deuda.producto}
+                        size={44}
+                        borderRadius={10}
+                      />
+                      <View style={[styles.flex, { marginLeft: 12 }]}>
+                        <Text style={styles.productName}>{deuda.producto}</Text>
+                        <Text style={styles.productQty}>
+                          {deuda.cantidad || 'Sin detalle de productos'}
+                        </Text>
+                      </View>
+                      <Text style={styles.productPrice}>{dinero(total)}</Text>
                     </View>
-                  ))
-                ) : (
-                  <View style={styles.productRow}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.productName}>{deuda.producto}</Text>
-                      <Text style={styles.productQuantity}>
-                        {deuda.cantidad || 'Sin detalle de productos'}
-                      </Text>
-                    </View>
-                    <Text style={styles.productPrice}>{dinero(total)}</Text>
+                  )}
+
+                  <View style={styles.divider} />
+
+                  <View style={styles.amountRow}>
+                    <Text style={styles.amountLabel}>Total de compra</Text>
+                    <Text style={styles.amountValue}>{dinero(total)}</Text>
                   </View>
-                )}
+                  <View style={styles.amountRow}>
+                    <Text style={styles.amountLabel}>Abonado</Text>
+                    <Text style={styles.amountPaid}>{dinero(abonado)}</Text>
+                  </View>
+                  <View style={styles.amountRow}>
+                    <Text style={styles.amountLabel}>Saldo pendiente</Text>
+                    <Text style={styles.amountBalance}>{dinero(saldo)}</Text>
+                  </View>
 
-                <View style={styles.totalDivider} />
+                  <View style={styles.progressBg}>
+                    <View
+                      style={[styles.progressFill, { width: `${porcentaje}%` }]}
+                    />
+                  </View>
 
-                <View style={styles.amountRow}>
-                  <Text style={styles.amountLabel}>Total de compra</Text>
-                  <Text style={styles.amountValue}>{dinero(total)}</Text>
+                  <AnimatedPressable
+                    style={styles.purchaseWhatsappBtn}
+                    haptic="light"
+                    onPress={() => enviarCompraWhatsApp(deuda)}
+                  >
+                    <Ionicons
+                      name="logo-whatsapp"
+                      size={20}
+                      color={IOS_COLORS.textOnPrimary}
+                    />
+                    <Text style={styles.purchaseWhatsappText}>
+                      Enviar esta compra por WhatsApp
+                    </Text>
+                  </AnimatedPressable>
+
+                  <AnimatedPressable
+                    style={styles.detailsBtn}
+                    haptic="light"
+                    onPress={() =>
+                      router.push({
+                        pathname: '/detalle-deuda',
+                        params: { id: String(deuda.id) },
+                      })
+                    }
+                  >
+                    <Ionicons
+                      name="document-text-outline"
+                      size={20}
+                      color={IOS_COLORS.primaryDark}
+                    />
+                    <Text style={styles.detailsBtnText}>
+                      Ver historial de pagos y detalle
+                    </Text>
+                  </AnimatedPressable>
                 </View>
-
-                <View style={styles.amountRow}>
-                  <Text style={styles.amountLabel}>Abonado</Text>
-                  <Text style={styles.amountPaid}>{dinero(abonado)}</Text>
-                </View>
-
-                <View style={styles.amountRow}>
-                  <Text style={styles.amountLabel}>Saldo pendiente</Text>
-                  <Text style={styles.amountBalance}>{dinero(saldo)}</Text>
-                </View>
-
-                <View style={styles.progressBackground}>
-                  <View
-                    style={[
-                      styles.progressFill,
-                      { width: `${porcentaje}%` },
-                    ]}
-                  />
-                </View>
-
-                <TouchableOpacity
-                  style={styles.purchaseWhatsApp}
-                  onPress={() => enviarCompraWhatsApp(deuda)}
-                >
-                  <Text style={styles.purchaseWhatsAppText}>
-                    ● Enviar esta compra por WhatsApp
-                  </Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.detailsButton}
-                  onPress={() =>
-                    router.push({
-                      pathname: '/detalle-deuda',
-                      params: { id: String(deuda.id) },
-                    })
-                  }
-                >
-                  <Text style={styles.detailsButtonText}>
-                    Ver historial de pagos y detalle ›
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            );
-          })
-        )}
-
-        <TouchableOpacity
-          style={styles.refreshButton}
-          onPress={cargarCuenta}
-        >
-          <Text style={styles.refreshText}>Actualizar cuenta</Text>
-        </TouchableOpacity>
-
-        <View style={{ height: 25 }} />
-      </ScrollView>
+              );
+            })
+          )}
+        </ScrollView>
+      )}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: C.fondo },
-  header: {
-    backgroundColor: C.blanco,
-    paddingHorizontal: 19,
-    paddingTop: 8,
-    paddingBottom: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: C.borde,
+  flex: { flex: 1 },
+  safeArea: { flex: 1, backgroundColor: IOS_COLORS.background },
+  body: {
+    flex: 1,
+    backgroundColor: IOS_COLORS.background,
   },
-  backButton: {
-    alignSelf: 'flex-start',
-    paddingVertical: 7,
-    paddingRight: 12,
-  },
-  backText: { color: C.morado, fontSize: 16, fontWeight: '800' },
-  headerTitle: {
-    color: C.texto,
-    fontSize: 23,
-    fontWeight: '900',
-    marginTop: 5,
-  },
-  headerSubtitle: { color: C.gris, fontSize: 12, marginTop: 4 },
-  content: { padding: 16, paddingBottom: 30 },
-  clientCard: {
-    backgroundColor: C.blanco,
-    borderRadius: 19,
-    padding: 15,
-    borderWidth: 1,
-    borderColor: C.borde,
-    marginBottom: 22,
-  },
-  clientTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: 15,
-  },
-  avatar: {
-    width: 48,
-    height: 48,
-    borderRadius: 16,
-    backgroundColor: C.claro,
+  centerBox: {
+    flex: 1,
+    backgroundColor: IOS_COLORS.background,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 12,
+    padding: 24,
+    gap: 14,
   },
-  avatarText: { color: C.oscuro, fontSize: 20, fontWeight: '900' },
-  clientName: { color: C.texto, fontSize: 17, fontWeight: '900' },
-  clientPhone: { color: C.gris, fontSize: 12, marginTop: 4 },
-  summary: {
-    backgroundColor: C.oscuro,
-    borderRadius: 16,
-    padding: 17,
+  loadingText: { color: IOS_COLORS.textSecondary, fontSize: 16, fontWeight: '600' },
+  content: { paddingHorizontal: 18, paddingTop: 20 },
+  clientCard: {
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.lg,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: IOS_COLORS.border,
+  },
+  clientTop: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  avatar: {
+    width: 60,
+    height: 60,
+    borderRadius: 18,
+    backgroundColor: IOS_COLORS.primarySoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: { color: IOS_COLORS.primary, fontSize: 24, fontWeight: '800' },
+  clientName: { color: IOS_COLORS.textPrimary, fontSize: 20, fontWeight: '800' },
+  clientPhone: { color: IOS_COLORS.textSecondary, fontSize: 16, marginTop: 2 },
+  summaryBox: {
+    backgroundColor: IOS_COLORS.primaryTint,
+    borderRadius: IOS_RADIUS.md,
+    padding: 16,
+    marginTop: 16,
   },
   summaryLabel: {
-    color: '#E8D8F3',
-    fontSize: 10,
-    fontWeight: '900',
-    letterSpacing: 1,
+    color: IOS_COLORS.textSecondary,
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 0.8,
   },
   summaryBalance: {
-    color: C.amarillo,
-    fontSize: 29,
+    color: IOS_COLORS.danger,
+    fontSize: 28,
     fontWeight: '900',
-    marginTop: 5,
+    marginTop: 4,
   },
   summaryDivider: {
     height: 1,
-    backgroundColor: '#8D70A5',
-    marginVertical: 14,
+    backgroundColor: IOS_COLORS.border,
+    marginVertical: 12,
   },
-  summaryRow: { flexDirection: 'row' },
-  summaryItem: { flex: 1 },
-  smallLabel: { color: '#E8D8F3', fontSize: 10, marginBottom: 5 },
-  summaryValue: { color: C.blanco, fontSize: 15, fontWeight: '800' },
-  summaryPaid: { color: C.amarillo, fontSize: 15, fontWeight: '800' },
-
-  // WhatsApp conserva su verde original.
-  whatsappButton: {
-    backgroundColor: C.verdeWhatsApp,
-    minHeight: 47,
-    borderRadius: 12,
-    marginTop: 13,
+  summaryRow: { flexDirection: 'row', gap: 12 },
+  smallLabel: { color: IOS_COLORS.textSecondary, fontSize: 14, fontWeight: '600' },
+  summaryValue: {
+    color: IOS_COLORS.textPrimary,
+    fontSize: 18,
+    fontWeight: '800',
+    marginTop: 3,
+  },
+  summaryPaid: {
+    color: IOS_COLORS.success,
+    fontSize: 18,
+    fontWeight: '800',
+    marginTop: 3,
+  },
+  whatsappBtn: {
+    minHeight: IOS_TOUCH.buttonHeight,
+    backgroundColor: WHATSAPP_GREEN,
+    borderRadius: IOS_RADIUS.md,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 10,
+    gap: 10,
+    paddingHorizontal: 16,
+    marginTop: 16,
   },
-  whatsappIcon: { color: C.blanco, fontSize: 13, marginRight: 8 },
-  whatsappText: { color: C.blanco, fontSize: 12, fontWeight: '900' },
-
-  noPhone: {
-    backgroundColor: C.suave,
-    borderRadius: 11,
-    padding: 12,
-    marginTop: 12,
+  whatsappBtnText: {
+    color: IOS_COLORS.textOnPrimary,
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  noPhoneBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: IOS_COLORS.background,
+    padding: 14,
+    borderRadius: IOS_RADIUS.sm,
+    marginTop: 16,
   },
   noPhoneText: {
-    color: C.gris,
-    fontSize: 11,
-    lineHeight: 17,
-    textAlign: 'center',
+    flex: 1,
+    color: IOS_COLORS.textSecondary,
+    fontSize: 15,
+    lineHeight: 21,
   },
-  sectionHeader: { marginBottom: 13 },
-  sectionTitle: { color: C.texto, fontSize: 18, fontWeight: '900' },
-  sectionSubtitle: { color: C.gris, fontSize: 11, marginTop: 4 },
-  purchaseCard: {
-    backgroundColor: C.blanco,
-    borderRadius: 17,
-    padding: 15,
+  sectionTitle: {
+    color: IOS_COLORS.textPrimary,
+    fontSize: 22,
+    fontWeight: '800',
+    marginTop: 24,
+  },
+  sectionSubtitle: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 15,
+    marginTop: 3,
+    marginBottom: 14,
+  },
+  emptyCard: {
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.lg,
+    padding: 24,
+    alignItems: 'center',
     borderWidth: 1,
-    borderColor: C.borde,
-    marginBottom: 13,
+    borderColor: IOS_COLORS.border,
   },
-  purchaseHeader: { flexDirection: 'row', alignItems: 'center' },
-  purchaseNumber: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: C.claro,
+  emptyTitle: { color: IOS_COLORS.textPrimary, fontSize: 19, fontWeight: '800' },
+  emptyDesc: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 16,
+    textAlign: 'center',
+    marginTop: 8,
+    lineHeight: 22,
+  },
+  purchaseCard: {
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.lg,
+    padding: 18,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: IOS_COLORS.border,
+  },
+  purchaseHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  purchaseNum: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: IOS_COLORS.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 10,
   },
-  purchaseNumberText: {
-    color: C.oscuro,
-    fontWeight: '900',
-    fontSize: 12,
+  purchaseNumText: { color: IOS_COLORS.primary, fontSize: 16, fontWeight: '800' },
+  purchaseTitle: { color: IOS_COLORS.textPrimary, fontSize: 18, fontWeight: '800' },
+  purchaseDate: { color: IOS_COLORS.textSecondary, fontSize: 14, marginTop: 2 },
+  statusBadge: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: IOS_RADIUS.full,
   },
-  purchaseTitle: { color: C.texto, fontSize: 14, fontWeight: '900' },
-  purchaseDate: {
-    color: C.gris,
-    fontSize: 10,
-    marginTop: 4,
-    textTransform: 'capitalize',
-  },
-  status: { paddingHorizontal: 9, paddingVertical: 6, borderRadius: 9 },
-  statusPaid: { backgroundColor: '#E8D8F3' },
-  statusPending: { backgroundColor: '#F0E4F7' },
-  statusText: { fontSize: 10, fontWeight: '900' },
-  statusTextPaid: { color: '#652A91' },
-  statusTextPending: { color: '#76518E' },
-  productsDivider: {
+  statusPaid: { backgroundColor: IOS_COLORS.successSoft },
+  statusPending: { backgroundColor: IOS_COLORS.dangerSoft },
+  statusText: { fontSize: 14, fontWeight: '800' },
+  statusTextPaid: { color: IOS_COLORS.success },
+  statusTextPending: { color: IOS_COLORS.danger },
+  divider: {
     height: 1,
-    backgroundColor: C.borde,
-    marginVertical: 13,
+    backgroundColor: IOS_COLORS.separator,
+    marginVertical: 14,
   },
-  productsTitle: {
-    color: C.morado,
-    fontSize: 11,
-    fontWeight: '900',
-    marginBottom: 5,
+  productsHeading: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 14,
+    fontWeight: '700',
+    marginBottom: 10,
   },
   productRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 9,
-    borderBottomWidth: 1,
-    borderBottomColor: '#F2EDF5',
+    paddingVertical: 8,
   },
-  productName: { color: C.texto, fontSize: 12, fontWeight: '800' },
-  productQuantity: { color: C.gris, fontSize: 10, marginTop: 3 },
+  productName: { color: IOS_COLORS.textPrimary, fontSize: 16, fontWeight: '700' },
+  productQty: { color: IOS_COLORS.textSecondary, fontSize: 14, marginTop: 2 },
   productPrice: {
-    color: C.oscuro,
-    fontSize: 12,
-    fontWeight: '900',
-    marginLeft: 10,
-  },
-  totalDivider: {
-    height: 1,
-    backgroundColor: C.borde,
-    marginVertical: 11,
+    color: IOS_COLORS.primaryDark,
+    fontSize: 16,
+    fontWeight: '800',
+    marginLeft: 8,
   },
   amountRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    marginVertical: 5,
+    marginVertical: 4,
   },
-  amountLabel: { color: C.gris, fontSize: 11 },
-  amountValue: { color: C.texto, fontSize: 12, fontWeight: '800' },
-  amountPaid: { color: C.morado, fontSize: 12, fontWeight: '800' },
-  amountBalance: { color: C.rojo, fontSize: 12, fontWeight: '900' },
-  progressBackground: {
-    height: 6,
-    backgroundColor: '#EEE5F3',
-    borderRadius: 8,
+  amountLabel: { color: IOS_COLORS.textSecondary, fontSize: 16 },
+  amountValue: { color: IOS_COLORS.textPrimary, fontSize: 16, fontWeight: '700' },
+  amountPaid: { color: IOS_COLORS.success, fontSize: 16, fontWeight: '800' },
+  amountBalance: { color: IOS_COLORS.danger, fontSize: 18, fontWeight: '900' },
+  progressBg: {
+    height: 8,
+    backgroundColor: IOS_COLORS.surfaceMuted,
+    borderRadius: 6,
     overflow: 'hidden',
+    marginTop: 12,
+  },
+  progressFill: { height: 8, backgroundColor: IOS_COLORS.accent, borderRadius: 6 },
+  purchaseWhatsappBtn: {
+    minHeight: IOS_TOUCH.minHeight,
+    backgroundColor: WHATSAPP_GREEN,
+    borderRadius: IOS_RADIUS.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 14,
+    paddingHorizontal: 14,
+  },
+  purchaseWhatsappText: {
+    color: IOS_COLORS.textOnPrimary,
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  detailsBtn: {
+    minHeight: IOS_TOUCH.minHeight,
+    backgroundColor: IOS_COLORS.primarySoft,
+    borderRadius: IOS_RADIUS.sm,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
     marginTop: 10,
+    paddingHorizontal: 14,
   },
-  progressFill: {
-    height: 6,
-    backgroundColor: C.pastel,
-    borderRadius: 8,
-  },
-
-  // El botón individual de WhatsApp también conserva el verde original.
-  purchaseWhatsApp: {
-    backgroundColor: C.verdeWhatsApp,
-    borderRadius: 11,
-    padding: 13,
-    alignItems: 'center',
-    marginTop: 13,
-  },
-  purchaseWhatsAppText: {
-    color: C.blanco,
-    fontSize: 12,
-    fontWeight: '900',
-  },
-  detailsButton: {
-    backgroundColor: C.claro,
-    borderRadius: 11,
-    padding: 12,
-    alignItems: 'center',
-    marginTop: 10,
-  },
-  detailsButtonText: {
-    color: C.morado,
-    fontSize: 11,
-    fontWeight: '900',
-  },
-  emptyCard: {
-    backgroundColor: C.blanco,
-    borderRadius: 15,
-    padding: 22,
-    alignItems: 'center',
-  },
-  emptyTitle: { color: C.texto, fontSize: 15, fontWeight: '900' },
-  emptyDescription: {
-    color: C.gris,
-    textAlign: 'center',
-    marginTop: 7,
-    fontSize: 12,
-    lineHeight: 18,
-  },
-  refreshButton: {
-    backgroundColor: C.morado,
-    padding: 14,
-    borderRadius: 12,
-    alignItems: 'center',
-    marginTop: 8,
-  },
-  refreshText: { color: C.blanco, fontSize: 12, fontWeight: '900' },
-  loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  loadingText: { color: C.gris, marginTop: 12, fontSize: 12 },
-  emptyText: {
-    color: C.gris,
-    textAlign: 'center',
-    marginTop: 35,
-    fontSize: 14,
+  detailsBtnText: {
+    color: IOS_COLORS.primaryDark,
+    fontSize: 16,
+    fontWeight: '700',
   },
 });

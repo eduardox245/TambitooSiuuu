@@ -1,73 +1,78 @@
-
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  Pressable,
-  SafeAreaView,
+  Platform,
+  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
+
+import { AnimatedPressable } from '@/components/animated-pressable';
+import { IosScreenHeader } from '@/components/ios-screen-header';
+import { IOS_COLORS, IOS_RADIUS, IOS_TOUCH } from '@/constants/colors';
 import { supabase } from '@/lib/supabase';
 
-const MORADO = '#652A91';
-const MORADO_OSCURO = '#40165F';
-const AMARILLO = '#FFD044';
-const FONDO = '#FFFCF6';
-
 export default function CuentaScreen() {
+  const insets = useSafeAreaInsets();
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(true);
   const [cerrandoSesion, setCerrandoSesion] = useState(false);
 
   useEffect(() => {
+    let activo = true;
     const cargarCuenta = async () => {
       try {
         const { data, error } = await supabase.auth.getUser();
-
         if (error) throw error;
-
-        setEmail(data.user?.email ?? 'Usuario de Tambitoo');
+        if (activo) {
+          setEmail(data.user?.email ?? 'Usuario de Tambitoo');
+        }
       } catch {
-        setEmail('No se pudo cargar el correo');
+        if (activo) {
+          setEmail('No se pudo cargar el correo');
+        }
       } finally {
-        setLoading(false);
+        if (activo) setLoading(false);
       }
     };
-
-    cargarCuenta();
+    void cargarCuenta();
+    return () => {
+      activo = false;
+    };
   }, []);
 
   const cerrarSesion = async () => {
     const ejecutarCierre = async () => {
       setCerrandoSesion(true);
-
       try {
         const { error } = await supabase.auth.signOut();
-
         if (error) throw error;
       } catch (error: any) {
         Alert.alert(
           'No se pudo cerrar sesión',
-          error.message || 'Inténtalo nuevamente.'
+          error?.message || 'Inténtalo nuevamente.'
         );
       } finally {
         setCerrandoSesion(false);
       }
     };
 
-    if (typeof window !== 'undefined') {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
       const confirmar = window.confirm(
         '¿Estás seguro de que deseas cerrar sesión?'
       );
-
-      if (confirmar) {
-        await ejecutarCierre();
-      }
-
+      if (confirmar) await ejecutarCierre();
       return;
+    }
+
+    if (Platform.OS !== 'web') {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
     }
 
     Alert.alert(
@@ -78,31 +83,39 @@ export default function CuentaScreen() {
         {
           text: 'Cerrar sesión',
           style: 'destructive',
-          onPress: ejecutarCierre,
+          onPress: () => void ejecutarCierre(),
         },
       ]
     );
   };
 
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>Mi cuenta</Text>
-        <Text style={styles.headerSubtitle}>
-          Administra tu acceso a Tambitoo
-        </Text>
-      </View>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+      <StatusBar style="dark" />
 
-      <View style={styles.content}>
+      <IosScreenHeader
+        title="Mi cuenta"
+        subtitle="Administra tu acceso a Tambitoo"
+        rightIcon="person-circle-outline"
+      />
+
+      <ScrollView
+        style={styles.body}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: Math.max(insets.bottom, 24) + 16 },
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
         <View style={styles.profileCard}>
           <View style={styles.avatar}>
-            <Ionicons name="person" size={42} color={MORADO} />
+            <Ionicons name="person" size={44} color={IOS_COLORS.primary} />
           </View>
 
           <Text style={styles.profileTitle}>Mi perfil</Text>
 
           {loading ? (
-            <ActivityIndicator color={MORADO} />
+            <ActivityIndicator color={IOS_COLORS.primary} style={{ marginTop: 10 }} />
           ) : (
             <Text style={styles.email}>{email}</Text>
           )}
@@ -117,177 +130,166 @@ export default function CuentaScreen() {
           <View style={styles.infoIcon}>
             <Ionicons
               name="shield-checkmark-outline"
-              size={25}
-              color={MORADO}
+              size={28}
+              color={IOS_COLORS.accentDark}
             />
           </View>
 
-          <View style={styles.infoTextContainer}>
+          <View style={styles.infoTextWrap}>
             <Text style={styles.infoTitle}>Tu cuenta está protegida</Text>
-            <Text style={styles.infoDescription}>
-              Tu acceso está administrado de forma segura.
+            <Text style={styles.infoDesc}>
+              Tus datos y acceso se guardan de forma segura en tu iPhone.
             </Text>
           </View>
         </View>
 
-        <Pressable
-          style={({ pressed }) => [
-            styles.logoutButton,
-            pressed && styles.pressed,
-            cerrandoSesion && styles.disabled,
-          ]}
+        <AnimatedPressable
+          style={[styles.logoutButton, cerrandoSesion && styles.disabled]}
+          haptic="medium"
           onPress={cerrarSesion}
           disabled={cerrandoSesion}
         >
           {cerrandoSesion ? (
-            <ActivityIndicator color="#FFFFFF" />
+            <ActivityIndicator color={IOS_COLORS.textOnPrimary} />
           ) : (
             <>
-              <Ionicons name="log-out-outline" size={22} color="#FFFFFF" />
+              <Ionicons
+                name="log-out-outline"
+                size={24}
+                color={IOS_COLORS.textOnPrimary}
+              />
               <Text style={styles.logoutText}>Cerrar sesión</Text>
             </>
           )}
-        </Pressable>
+        </AnimatedPressable>
 
         <Text style={styles.version}>TAMBITOO · Tu negocio, siempre contigo.</Text>
-      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  safeArea: {
     flex: 1,
-    backgroundColor: FONDO,
+    backgroundColor: IOS_COLORS.background,
   },
-  header: {
-    backgroundColor: MORADO,
-    paddingHorizontal: 24,
-    paddingTop: 25,
-    paddingBottom: 35,
-    borderBottomLeftRadius: 25,
-    borderBottomRightRadius: 25,
-  },
-  headerTitle: {
-    color: '#FFFFFF',
-    fontSize: 27,
-    fontWeight: '800',
-  },
-  headerSubtitle: {
-    color: '#F0E4FA',
-    fontSize: 14,
-    marginTop: 6,
+  body: {
+    flex: 1,
+    backgroundColor: IOS_COLORS.background,
   },
   content: {
     padding: 20,
   },
   profileCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 22,
-    padding: 25,
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.lg,
+    padding: 26,
     alignItems: 'center',
-    marginTop: -5,
+    borderWidth: 1,
+    borderColor: IOS_COLORS.border,
+    shadowColor: IOS_COLORS.shadow,
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
     elevation: 2,
-    shadowColor: '#000000',
-    shadowOpacity: 0.06,
-    shadowRadius: 8,
   },
   avatar: {
-    width: 82,
-    height: 82,
+    width: 88,
+    height: 88,
     borderRadius: 28,
-    backgroundColor: '#F1E5FA',
+    backgroundColor: IOS_COLORS.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: 14,
   },
   profileTitle: {
-    color: MORADO_OSCURO,
-    fontSize: 20,
+    color: IOS_COLORS.textPrimary,
+    fontSize: 22,
     fontWeight: '800',
   },
   email: {
-    color: '#74677B',
-    fontSize: 14,
-    marginTop: 8,
+    color: IOS_COLORS.textSecondary,
+    fontSize: 17,
+    marginTop: 6,
     textAlign: 'center',
   },
   status: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F5F0FA',
-    paddingHorizontal: 13,
+    backgroundColor: IOS_COLORS.successSoft,
+    paddingHorizontal: 14,
     paddingVertical: 8,
-    borderRadius: 20,
+    borderRadius: IOS_RADIUS.full,
     marginTop: 16,
   },
   statusDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#2E9B65',
-    marginRight: 7,
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    backgroundColor: IOS_COLORS.success,
+    marginRight: 8,
   },
   statusText: {
-    color: MORADO,
-    fontSize: 12,
+    color: IOS_COLORS.success,
+    fontSize: 15,
     fontWeight: '700',
   },
   infoCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFF6D9',
-    padding: 17,
-    borderRadius: 18,
-    marginTop: 20,
+    backgroundColor: IOS_COLORS.accentSoft,
+    padding: 18,
+    borderRadius: IOS_RADIUS.lg,
+    marginTop: 18,
+    borderWidth: 1,
+    borderColor: '#F3E3A8',
   },
   infoIcon: {
-    width: 45,
-    height: 45,
-    borderRadius: 14,
-    backgroundColor: AMARILLO,
+    width: 52,
+    height: 52,
+    borderRadius: 16,
+    backgroundColor: IOS_COLORS.accent,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 13,
+    marginRight: 14,
   },
-  infoTextContainer: {
+  infoTextWrap: {
     flex: 1,
   },
   infoTitle: {
-    color: MORADO_OSCURO,
-    fontSize: 14,
+    color: IOS_COLORS.textPrimary,
+    fontSize: 17,
     fontWeight: '800',
   },
-  infoDescription: {
-    color: '#756A57',
-    fontSize: 12,
+  infoDesc: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 15,
+    lineHeight: 21,
     marginTop: 4,
   },
   logoutButton: {
-    height: 55,
-    backgroundColor: MORADO,
-    borderRadius: 16,
+    height: IOS_TOUCH.primaryButtonHeight,
+    backgroundColor: IOS_COLORS.danger,
+    borderRadius: IOS_RADIUS.md,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
-    marginTop: 30,
+    marginTop: 26,
   },
   logoutText: {
-    color: '#FFFFFF',
-    fontSize: 15,
+    color: IOS_COLORS.textOnPrimary,
+    fontSize: 18,
     fontWeight: '800',
   },
-  pressed: {
-    opacity: 0.8,
-  },
   disabled: {
-    opacity: 0.6,
+    opacity: 0.65,
   },
   version: {
-    color: '#9B8DA2',
-    fontSize: 11,
+    color: IOS_COLORS.textTertiary,
+    fontSize: 14,
     textAlign: 'center',
-    marginTop: 30,
+    marginTop: 28,
   },
 });

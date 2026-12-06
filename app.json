@@ -9,10 +9,13 @@
     "scheme": "tambitoo",
     "userInterfaceStyle": "light",
     "ios": {
-      "icon": "./assets/expo.icon",
+      "icon": "./assets/images/icon.png",
       "supportsTablet": true,
       "infoPlist": {
         "NSFaceIDUsageDescription": "TAMBITOO utiliza Face ID para proteger el acceso a tu cuenta.",
+        "NSPhotoLibraryUsageDescription": "TAMBITOO necesita acceso a tu galería para elegir fotos de tus productos.",
+        "NSCameraUsageDescription": "TAMBITOO necesita acceso a la cámara para tomar fotos de tus productos.",
+        "NSMicrophoneUsageDescription": "TAMBITOO necesita acceso al micrófono para enviar notas de voz al Asistente IA.",
         "ITSAppUsesNonExemptEncryption": false
       },
       "bundleIdentifier": "com.tambitoo.tambitoo"
@@ -20,7 +23,7 @@
     "android": {
       "package": "com.tambitoo.tambitoo",
       "adaptiveIcon": {
-        "backgroundColor": "#FFD044",
+        "backgroundColor": "#FEE200",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
         "backgroundImage": "./assets/images/android-icon-background.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
@@ -40,7 +43,7 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#FFD044",
+          "backgroundColor": "#FEE200",
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 250
         }
@@ -50,6 +53,19 @@
         "expo-local-authentication",
         {
           "faceIDPermission": "TAMBITOO utiliza Face ID para proteger tu cuenta."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "TAMBITOO necesita acceso a tu galería para elegir fotos de tus productos.",
+          "cameraPermission": "TAMBITOO necesita acceso a la cámara para tomar fotos de tus productos."
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "TAMBITOO necesita acceso al micrófono para enviar notas de voz al Asistente IA."
         }
       ]
     ],

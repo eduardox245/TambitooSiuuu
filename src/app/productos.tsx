@@ -1,68 +1,84 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  View,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  StyleSheet,
-  ScrollView,
-  Modal,
-  Alert,
   ActivityIndicator,
+  Alert,
+  FlatList,
   KeyboardAvoidingView,
   Platform,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { LinearGradient } from 'expo-linear-gradient';
+import { StatusBar } from 'expo-status-bar';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
+
+import { AnimatedPressable } from '@/components/animated-pressable';
+import { IosScreenHeader } from '@/components/ios-screen-header';
+import { ProductCard, ProductoItem } from '@/components/product-card';
+import { ProductFormData, ProductFormModal } from '@/components/product-form-modal';
+import { IOS_COLORS, IOS_RADIUS, IOS_TOUCH } from '@/constants/colors';
+import {
+  eliminarImagenStorageSiAplica,
+  esUriLocal,
+  subirImagenProducto,
+  sugerirImagenMuestra,
+} from '@/lib/product-images';
 import { supabase } from '@/lib/supabase';
 
-type Producto = {
-  id: string;
-  nombre: string;
-  tipo: 'unidad' | 'kilo';
-  precio: number;
-};
+function esErrorColumnaImagen(error: any): boolean {
+  const mensaje = String(error?.message || '').toLowerCase();
+  const codigo = String(error?.code || '');
+  return codigo === '42703' || (mensaje.includes('imagen_url') && mensaje.includes('does not exist'));
+}
 
-const COLORS = {
-  purple: '#652A91',
-  darkPurple: '#54316F',
-  lightPurple: '#E8D8F3',
-  palePurple: '#F5EEFA',
-  pastelPurple: '#C9A9E0',
-  yellow: '#FFD044',
-  white: '#FFFFFF',
-  background: '#F7F2FA',
-  text: '#30223B',
-  gray: '#887D91',
-  border: '#E8DDEF',
-  red: '#B45A83',
-  redLight: '#FBEAF0',
-};
+type CategoriaFiltro = 'todos' | 'bebidas' | 'frutas' | 'limpieza' | 'abarrotes';
+
+const CATEGORIAS: { id: CategoriaFiltro; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+  { id: 'todos', label: 'Todos', icon: 'apps-outline' },
+  { id: 'bebidas', label: 'Bebidas', icon: 'wine-outline' },
+  { id: 'frutas', label: 'Frutas y verd.', icon: 'nutrition-outline' },
+  { id: 'limpieza', label: 'Limpieza', icon: 'sparkles-outline' },
+  { id: 'abarrotes', label: 'Abarrotes', icon: 'basket-outline' },
+];
+
+function clasificarProducto(nombre: string): CategoriaFiltro {
+  const n = nombre.toLowerCase();
+  if (/kola|cola|sprite|pepsi|guarana|cielo|agua|tampico|sporade|sprorade|gatorade|volt|cifrut|chicha|valle|bio|loa|vino|ron|mikes|negra|extasis|zuko|pura vida/.test(n)) {
+    return 'bebidas';
+  }
+  if (/papaya|aji amarillo|alverjita|camote|kion|lechuga|mais|maiz|mango|manzana|olluquito|papa|pera|platano|plátano|ajos|beterraga|cebolla|choclo/.test(n)) {
+    return 'frutas';
+  }
+  if (/jabon|jabón|shampoo|bolivar|clorox|ayudin|lejia|lejía|lavavajilla|opa|patito|poeta|quitasarro|nosotras|dento|cepillo|toallitas|desorante|pons|espiral|superfly|betun|betún|trome/.test(n)) {
+    return 'limpieza';
+  }
+  return 'abarrotes';
+}
 
 export default function ProductosScreen() {
-  const router = useRouter();
+  const insets = useSafeAreaInsets();
 
-  const [productos, setProductos] = useState<Producto[]>([]);
+  const [productos, setProductos] = useState<ProductoItem[]>([]);
   const [busqueda, setBusqueda] = useState('');
+  const [categoria, setCategoria] = useState<CategoriaFiltro>('todos');
   const [cargando, setCargando] = useState(true);
+  const [refrescando, setRefrescando] = useState(false);
   const [guardando, setGuardando] = useState(false);
+  const [asignandoMuestras, setAsignandoMuestras] = useState(false);
+  const [columnaImagenActiva, setColumnaImagenActiva] = useState(true);
+
   const [modalVisible, setModalVisible] = useState(false);
+  const [modalSession, setModalSession] = useState(0);
+  const [productoEditando, setProductoEditando] = useState<ProductoItem | null>(null);
 
-  const [productoEditando, setProductoEditando] =
-    useState<Producto | null>(null);
-
-  const [nombre, setNombre] = useState('');
-  const [tipo, setTipo] = useState<'unidad' | 'kilo'>('unidad');
-  const [precio, setPrecio] = useState('');
-
-  useEffect(() => {
-    cargarProductos();
-  }, []);
-
-  const cargarProductos = async () => {
+  const obtenerProductos = useCallback(async () => {
     try {
-      setCargando(true);
-
       const {
         data: { user },
         error: errorUsuario,
@@ -78,55 +94,80 @@ export default function ProductosScreen() {
         return;
       }
 
-      const { data, error } = await supabase
+      const consultaConImagen = await supabase
         .from('productos')
-        .select('id, nombre, tipo, precio')
+        .select('id, nombre, tipo, precio, imagen_url')
         .eq('owner_id', user.id)
         .order('nombre', { ascending: true });
 
-      if (error) throw error;
+      if (consultaConImagen.error) {
+        if (esErrorColumnaImagen(consultaConImagen.error)) {
+          setColumnaImagenActiva(false);
+          const consultaBasica = await supabase
+            .from('productos')
+            .select('id, nombre, tipo, precio')
+            .eq('owner_id', user.id)
+            .order('nombre', { ascending: true });
 
-      setProductos((data || []) as Producto[]);
+          if (consultaBasica.error) throw consultaBasica.error;
+          setProductos((consultaBasica.data || []) as ProductoItem[]);
+          return;
+        }
+        throw consultaConImagen.error;
+      }
+
+      setColumnaImagenActiva(true);
+      setProductos((consultaConImagen.data || []) as ProductoItem[]);
     } catch (error: any) {
       Alert.alert(
-        'Error',
-        error.message || 'No se pudieron cargar los productos.'
+        'No se pudieron cargar',
+        error?.message || 'Ocurrió un problema al consultar tus productos.'
       );
     } finally {
       setCargando(false);
+      setRefrescando(false);
     }
-  };
+  }, []);
+
+  const cargarProductos = useCallback(
+    async (esRefresco = false) => {
+      if (esRefresco) {
+        setRefrescando(true);
+      } else {
+        setCargando(true);
+      }
+      await obtenerProductos();
+    },
+    [obtenerProductos]
+  );
+
+  useEffect(() => {
+    let activo = true;
+    const iniciar = async () => {
+      await Promise.resolve();
+      if (activo) {
+        await obtenerProductos();
+      }
+    };
+    void iniciar();
+    return () => {
+      activo = false;
+    };
+  }, [obtenerProductos]);
 
   const abrirNuevoProducto = () => {
     setProductoEditando(null);
-    setNombre('');
-    setTipo('unidad');
-    setPrecio('');
+    setModalSession((n) => n + 1);
     setModalVisible(true);
   };
 
-  const abrirEditarProducto = (producto: Producto) => {
+  const abrirEditarProducto = (producto: ProductoItem) => {
     setProductoEditando(producto);
-    setNombre(producto.nombre);
-    setTipo(producto.tipo);
-    setPrecio(String(producto.precio));
+    setModalSession((n) => n + 1);
     setModalVisible(true);
   };
 
-  const guardarProducto = async () => {
-    const nombreLimpio = nombre.trim();
-    const precioNumerico = Number(precio.replace(',', '.'));
-
-    if (!nombreLimpio) {
-      Alert.alert('Campo obligatorio', 'Ingresa el nombre del producto.');
-      return;
-    }
-
-    if (!precio.trim() || !Number.isFinite(precioNumerico) || precioNumerico <= 0) {
-      Alert.alert('Precio inválido', 'Ingresa un precio mayor que cero.');
-      return;
-    }
-
+  const guardarProducto = async (datos: ProductFormData) => {
     try {
       setGuardando(true);
 
@@ -136,69 +177,105 @@ export default function ProductosScreen() {
       } = await supabase.auth.getUser();
 
       if (errorUsuario) throw errorUsuario;
-
       if (!user) {
         Alert.alert('Sesión no encontrada', 'Inicia sesión nuevamente.');
         return;
       }
 
+      let imagenFinalUrl: string | null = datos.imagenUri;
+
+      if (imagenFinalUrl && esUriLocal(imagenFinalUrl)) {
+        imagenFinalUrl = await subirImagenProducto(
+          imagenFinalUrl,
+          user.id,
+          datos.imagenMimeType
+        );
+      }
+
       if (productoEditando) {
+        const payloadActualizar: Record<string, unknown> = {
+          nombre: datos.nombre,
+          tipo: datos.tipo,
+          precio: datos.precio,
+        };
+        if (columnaImagenActiva) {
+          payloadActualizar.imagen_url = imagenFinalUrl;
+        }
+
         const { error } = await supabase
           .from('productos')
-          .update({
-            nombre: nombreLimpio,
-            tipo,
-            precio: precioNumerico,
-          })
+          .update(payloadActualizar)
           .eq('id', productoEditando.id)
           .eq('owner_id', user.id);
 
         if (error) throw error;
 
-        Alert.alert('Listo', 'Producto actualizado correctamente.');
+        if (
+          productoEditando.imagen_url &&
+          productoEditando.imagen_url !== imagenFinalUrl
+        ) {
+          void eliminarImagenStorageSiAplica(productoEditando.imagen_url, user.id);
+        }
+
+        if (Platform.OS !== 'web') {
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        }
+        Alert.alert('Cambios guardados', `"${datos.nombre}" se actualizó correctamente.`);
       } else {
-        const { error } = await supabase
-          .from('productos')
-          .insert({
-            nombre: nombreLimpio,
-            tipo,
-            precio: precioNumerico,
-            owner_id: user.id,
-          });
+        const payloadInsertar: Record<string, unknown> = {
+          nombre: datos.nombre,
+          tipo: datos.tipo,
+          precio: datos.precio,
+          owner_id: user.id,
+        };
+        if (columnaImagenActiva) {
+          payloadInsertar.imagen_url = imagenFinalUrl;
+        }
+
+        const { error } = await supabase.from('productos').insert(payloadInsertar);
 
         if (error) throw error;
 
-        Alert.alert('Listo', 'Producto registrado correctamente.');
+        if (Platform.OS !== 'web') {
+          void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        }
+        Alert.alert('Producto guardado', `"${datos.nombre}" se agregó a tu catálogo.`);
       }
 
       setModalVisible(false);
-      await cargarProductos();
+      await cargarProductos(true);
     } catch (error: any) {
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      }
       Alert.alert(
         'No se pudo guardar',
-        error.message || 'Inténtalo nuevamente.'
+        error?.message || 'Verifica tu conexión e inténtalo nuevamente.'
       );
     } finally {
       setGuardando(false);
     }
   };
 
-  const confirmarEliminar = (producto: Producto) => {
+  const confirmarEliminar = (producto: ProductoItem) => {
+    if (Platform.OS !== 'web') {
+      void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+    }
     Alert.alert(
       'Eliminar producto',
-      `¿Estás seguro de eliminar "${producto.nombre}"?`,
+      `¿Estás seguro de eliminar "${producto.nombre}"? Esta acción no se puede deshacer.`,
       [
         { text: 'Cancelar', style: 'cancel' },
         {
-          text: 'Eliminar',
+          text: 'Sí, eliminar',
           style: 'destructive',
-          onPress: () => eliminarProducto(producto),
+          onPress: () => void eliminarProducto(producto),
         },
       ]
     );
   };
 
-  const eliminarProducto = async (producto: Producto) => {
+  const eliminarProducto = async (producto: ProductoItem) => {
     try {
       const {
         data: { user },
@@ -206,7 +283,6 @@ export default function ProductosScreen() {
       } = await supabase.auth.getUser();
 
       if (errorUsuario) throw errorUsuario;
-
       if (!user) {
         Alert.alert('Sesión no encontrada', 'Inicia sesión nuevamente.');
         return;
@@ -220,300 +296,393 @@ export default function ProductosScreen() {
 
       if (error) throw error;
 
+      if (producto.imagen_url) {
+        void eliminarImagenStorageSiAplica(producto.imagen_url, user.id);
+      }
+
       setProductos((actuales) =>
         actuales.filter((item) => item.id !== producto.id)
       );
 
-      Alert.alert('Listo', 'Producto eliminado.');
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
+      Alert.alert('Producto eliminado', `"${producto.nombre}" fue retirado de tu catálogo.`);
     } catch (error: any) {
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      }
       Alert.alert(
-        'Error',
-        error.message || 'No se pudo eliminar el producto.'
+        'No se pudo eliminar',
+        error?.message || 'Inténtalo nuevamente.'
       );
     }
   };
 
-  const productosFiltrados = productos.filter((producto) =>
-    producto.nombre.toLowerCase().includes(busqueda.toLowerCase())
+  const productosSinImagen = useMemo(
+    () => productos.filter((p) => !p.imagen_url),
+    [productos]
   );
 
+  const confirmarAsignarMuestras = () => {
+    const cantidad = productosSinImagen.length;
+    if (cantidad === 0) return;
+
+    Alert.alert(
+      'Guardar fotos IA en tus productos',
+      `Se guardará la foto IA asignada en ${cantidad} ${
+        cantidad === 1 ? 'producto' : 'productos'
+      } de tu base de datos. Luego podrás cambiar cualquiera por una foto de tu iPhone.`,
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Guardar fotos IA',
+          onPress: () => void asignarFotosMuestra(),
+        },
+      ]
+    );
+  };
+
+  const asignarFotosMuestra = async () => {
+    try {
+      setAsignandoMuestras(true);
+
+      const {
+        data: { user },
+        error: errorUsuario,
+      } = await supabase.auth.getUser();
+
+      if (errorUsuario) throw errorUsuario;
+      if (!user) {
+        Alert.alert('Sesión no encontrada', 'Inicia sesión nuevamente.');
+        return;
+      }
+
+      const actualizaciones = productosSinImagen.map((producto) => ({
+        id: producto.id,
+        url: sugerirImagenMuestra(producto.nombre),
+      }));
+
+      for (const item of actualizaciones) {
+        const { error } = await supabase
+          .from('productos')
+          .update({ imagen_url: item.url })
+          .eq('id', item.id)
+          .eq('owner_id', user.id);
+
+        if (error) throw error;
+      }
+
+      const mapaUrls = new Map(actualizaciones.map((item) => [item.id, item.url]));
+      setProductos((actuales) =>
+        actuales.map((p) =>
+          mapaUrls.has(p.id) ? { ...p, imagen_url: mapaUrls.get(p.id) } : p
+        )
+      );
+
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
+      Alert.alert('Catálogo actualizado', 'Se asignaron fotos de muestra a tus productos.');
+    } catch (error: any) {
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      }
+      Alert.alert(
+        'No se pudieron asignar las fotos',
+        error?.message || 'Verifica tu conexión e inténtalo nuevamente.'
+      );
+    } finally {
+      setAsignandoMuestras(false);
+    }
+  };
+
+  const productosFiltrados = useMemo(() => {
+    const filtro = busqueda.trim().toLowerCase();
+    return productos.filter((p) => {
+      const coincideTexto = !filtro || p.nombre.toLowerCase().includes(filtro);
+      const coincideCat =
+        categoria === 'todos' || clasificarProducto(p.nombre) === categoria;
+      return coincideTexto && coincideCat;
+    });
+  }, [productos, busqueda, categoria]);
+
+  const listHeader = (
+    <View>
+      {/* Aviso si aún falta ejecutar la migración SQL */}
+      {!columnaImagenActiva && (
+        <View style={styles.noticeBanner}>
+          <Ionicons
+            name="information-circle"
+            size={24}
+            color={IOS_COLORS.primary}
+          />
+          <Text style={styles.noticeBannerText}>
+            Ejecuta el script SQL <Text style={styles.bold}>productos_imagenes.sql</Text> en Supabase para guardar fotos en tus productos.
+          </Text>
+        </View>
+      )}
+
+      {/* Encabezado de sección + Botón grande Agregar */}
+      <View style={styles.sectionHeader}>
+        <View style={styles.sectionTitleWrap}>
+          <Text style={styles.sectionTitle}>Mi catálogo</Text>
+          <Text style={styles.sectionSubtitle}>
+            Toca una foto o &quot;Editar&quot; para cambiarla
+          </Text>
+        </View>
+      </View>
+
+      <AnimatedPressable
+        haptic="medium"
+        onPress={abrirNuevoProducto}
+        style={styles.addMainWrap}
+      >
+        <LinearGradient
+          colors={['#5D248C', '#8C3AC8']}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 0 }}
+          style={styles.addMainButton}
+        >
+          <Ionicons
+            name="add-circle-outline"
+            size={24}
+            color={IOS_COLORS.textOnPrimary}
+          />
+          <Text style={styles.addMainButtonText}>Agregar producto</Text>
+        </LinearGradient>
+      </AnimatedPressable>
+
+      {/* Banner útil para completar fotos de productos antiguos sin imagen */}
+      {columnaImagenActiva && productosSinImagen.length > 0 && !busqueda && (
+        <View style={styles.sampleBanner}>
+          <View style={styles.sampleBannerTop}>
+            <View style={styles.sampleBannerIcon}>
+              <Ionicons name="sparkles" size={22} color={IOS_COLORS.accentDark} />
+            </View>
+            <View style={styles.sampleBannerTextWrap}>
+              <Text style={styles.sampleBannerTitle}>
+                Guardar fotos IA ({productosSinImagen.length})
+              </Text>
+              <Text style={styles.sampleBannerDesc}>
+                Tus productos ya muestran su foto IA. Toca abajo para guardarlas en la base de datos.
+              </Text>
+            </View>
+          </View>
+
+          <AnimatedPressable
+            style={styles.sampleBannerBtn}
+            haptic="light"
+            onPress={confirmarAsignarMuestras}
+            disabled={asignandoMuestras}
+          >
+            {asignandoMuestras ? (
+              <ActivityIndicator color={IOS_COLORS.primaryDark} />
+            ) : (
+              <>
+                <Ionicons
+                  name="sparkles-outline"
+                  size={20}
+                  color={IOS_COLORS.primaryDark}
+                />
+                <Text style={styles.sampleBannerBtnText}>
+                  Guardar fotos IA en todos
+                </Text>
+              </>
+            )}
+          </AnimatedPressable>
+        </View>
+      )}
+    </View>
+  );
+
+  const renderEmpty = () => {
+    if (cargando) {
+      return (
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="large" color={IOS_COLORS.primary} />
+          <Text style={styles.loadingText}>Cargando productos...</Text>
+        </View>
+      );
+    }
+
+    return (
+      <View style={styles.emptyCard}>
+        <View style={styles.emptyIconBox}>
+          <Ionicons
+            name={busqueda ? 'search-outline' : 'cube-outline'}
+            size={36}
+            color={IOS_COLORS.primary}
+          />
+        </View>
+
+        <Text style={styles.emptyTitle}>
+          {busqueda ? 'No encontramos resultados' : 'Aún no tienes productos'}
+        </Text>
+
+        <Text style={styles.emptyDescription}>
+          {busqueda
+            ? 'Intenta escribir otro nombre o limpia el buscador.'
+            : 'Agrega tu primer producto con su foto y precio para organizar tu catálogo.'}
+        </Text>
+
+        {busqueda ? (
+          <AnimatedPressable
+            style={styles.emptyButton}
+            haptic="light"
+            onPress={() => setBusqueda('')}
+          >
+            <Ionicons
+              name="close-circle-outline"
+              size={22}
+              color={IOS_COLORS.textOnPrimary}
+            />
+            <Text style={styles.emptyButtonText}>Ver todos los productos</Text>
+          </AnimatedPressable>
+        ) : (
+          <AnimatedPressable
+            style={styles.emptyButton}
+            haptic="medium"
+            onPress={abrirNuevoProducto}
+          >
+            <Ionicons
+              name="add-circle-outline"
+              size={22}
+              color={IOS_COLORS.textOnPrimary}
+            />
+            <Text style={styles.emptyButtonText}>Agregar primer producto</Text>
+          </AnimatedPressable>
+        )}
+      </View>
+    );
+  };
+
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+      <StatusBar style="dark" />
+
       <KeyboardAvoidingView
         style={styles.flex}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        <View style={styles.header}>
-          <TouchableOpacity
-            style={styles.backButton}
-            onPress={() => router.back()}
-          >
-            <Text style={styles.backText}>‹</Text>
-          </TouchableOpacity>
+        <IosScreenHeader
+          title="Productos"
+          subtitle="Catálogo de tu negocio"
+          badgeNumber={productos.length}
+          badgeLabel="Total"
+        />
 
-          <View style={styles.headerText}>
-            <Text style={styles.headerTitle}>Productos</Text>
-            <Text style={styles.headerSubtitle}>
-              Administra tu catálogo
-            </Text>
-          </View>
-
-          <View style={styles.headerCount}>
-            <Text style={styles.headerCountNumber}>
-              {productos.length}
-            </Text>
-            <Text style={styles.headerCountLabel}>Productos</Text>
-          </View>
-        </View>
-
-        <ScrollView
-          style={styles.flex}
-          contentContainerStyle={styles.content}
-          showsVerticalScrollIndicator={false}
-        >
-          <View style={styles.searchBox}>
-            <Text style={styles.searchIcon}>⌕</Text>
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Buscar producto..."
-              placeholderTextColor="#A99CAF"
-              value={busqueda}
-              onChangeText={setBusqueda}
-            />
-            {busqueda.length > 0 && (
-              <TouchableOpacity onPress={() => setBusqueda('')}>
-                <Text style={styles.clearText}>×</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-
-          <View style={styles.sectionHeader}>
-            <View>
-              <Text style={styles.sectionTitle}>Mi catálogo</Text>
-              <Text style={styles.sectionSubtitle}>
-                Productos de tu negocio
-              </Text>
-            </View>
-
-            <TouchableOpacity
-              style={styles.addButton}
-              onPress={abrirNuevoProducto}
-            >
-              <Text style={styles.addButtonText}>+ Agregar</Text>
-            </TouchableOpacity>
-          </View>
-
-          {cargando ? (
-            <View style={styles.loadingContainer}>
-              <ActivityIndicator size="large" color={COLORS.purple} />
-              <Text style={styles.loadingText}>
-                Cargando productos...
-              </Text>
-            </View>
-          ) : productosFiltrados.length === 0 ? (
-            <View style={styles.emptyCard}>
-              <View style={styles.emptyIcon}>
-                <Text style={styles.emptySymbol}>▦</Text>
-              </View>
-              <Text style={styles.emptyTitle}>
-                {busqueda ? 'No encontramos resultados' : 'Aún no tienes productos'}
-              </Text>
-              <Text style={styles.emptyDescription}>
-                {busqueda
-                  ? 'Prueba con otro nombre.'
-                  : 'Agrega tu primer producto para comenzar a organizar tu catálogo.'}
-              </Text>
-
-              {!busqueda && (
-                <TouchableOpacity
-                  style={styles.emptyButton}
-                  onPress={abrirNuevoProducto}
+        <View style={styles.bodyContainer}>
+          {/* Buscador estilo iOS nativo (fijo fuera del FlatList) */}
+          <View style={styles.searchWrapper}>
+            <View style={styles.searchBox}>
+              <Ionicons name="search" size={20} color={IOS_COLORS.textSecondary} />
+              <TextInput
+                style={styles.searchInput}
+                placeholder="Buscar producto..."
+                placeholderTextColor={IOS_COLORS.textTertiary}
+                value={busqueda}
+                onChangeText={setBusqueda}
+                returnKeyType="search"
+                autoCorrect={false}
+              />
+              {busqueda.length > 0 && (
+                <AnimatedPressable
+                  style={styles.clearButton}
+                  haptic="light"
+                  onPress={() => setBusqueda('')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Limpiar búsqueda"
                 >
-                  <Text style={styles.emptyButtonText}>
-                    Agregar primer producto
-                  </Text>
-                </TouchableOpacity>
+                  <Ionicons
+                    name="close-circle"
+                    size={22}
+                    color={IOS_COLORS.textTertiary}
+                  />
+                </AnimatedPressable>
               )}
             </View>
-          ) : (
-            productosFiltrados.map((producto) => (
-              <View key={producto.id} style={styles.productCard}>
-                <View style={styles.productIcon}>
-                  <Text style={styles.productSymbol}>▦</Text>
-                </View>
 
-                <View style={styles.productInfo}>
-                  <Text style={styles.productName}>
-                    {producto.nombre}
-                  </Text>
-                  <Text style={styles.productType}>
-                    {producto.tipo === 'kilo'
-                      ? 'Venta por kilo'
-                      : 'Venta por unidad'}
-                  </Text>
-                  <Text style={styles.productPrice}>
-                    S/ {Number(producto.precio).toFixed(2)}
-                    <Text style={styles.priceUnit}>
-                      {producto.tipo === 'kilo' ? ' / kg' : ' / unidad'}
-                    </Text>
-                  </Text>
-                </View>
-
-                <View style={styles.productActions}>
-                  <TouchableOpacity
-                    style={styles.editButton}
-                    onPress={() => abrirEditarProducto(producto)}
-                  >
-                    <Text style={styles.editButtonText}>Editar</Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={styles.deleteButton}
-                    onPress={() => confirmarEliminar(producto)}
-                  >
-                    <Text style={styles.deleteButtonText}>Eliminar</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            ))
-          )}
-
-          <View style={styles.footerSpace} />
-        </ScrollView>
-
-        <Modal
-          visible={modalVisible}
-          transparent
-          animationType="slide"
-          statusBarTranslucent
-          navigationBarTranslucent
-          onRequestClose={() => setModalVisible(false)}
-        >
-          <View style={styles.modalOverlay}>
-            <KeyboardAvoidingView
-              behavior="padding"
-              style={styles.modalKeyboard}
+            {/* Chips modernos de filtro por categoría */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.chipsRow}
             >
-              <View style={styles.modalCard}>
-                <View style={styles.modalHandle} />
-                <ScrollView
-                  keyboardShouldPersistTaps="handled"
-                  showsVerticalScrollIndicator={false}
-                  bounces={false}
-                >
-
-                <View style={styles.modalHeader}>
-                  <View>
-                    <Text style={styles.modalTitle}>
-                      {productoEditando ? 'Editar producto' : 'Nuevo producto'}
-                    </Text>
-                    <Text style={styles.modalSubtitle}>
-                      Completa los datos de tu producto
-                    </Text>
-                  </View>
-
-                  <TouchableOpacity
-                    onPress={() => setModalVisible(false)}
-                    style={styles.closeButton}
+              {CATEGORIAS.map((cat) => {
+                const activo = categoria === cat.id;
+                return (
+                  <AnimatedPressable
+                    key={cat.id}
+                    haptic="selection"
+                    onPress={() => setCategoria(cat.id)}
                   >
-                    <Text style={styles.closeText}>×</Text>
-                  </TouchableOpacity>
-                </View>
-
-                <Text style={styles.label}>Nombre del producto</Text>
-                <TextInput
-                  style={styles.input}
-                  placeholder="Ej. Arroz, azúcar, gaseosa..."
-                  placeholderTextColor="#A99CAF"
-                  value={nombre}
-                  onChangeText={setNombre}
-                  maxLength={100}
-                />
-
-                <Text style={styles.label}>Tipo de venta</Text>
-                <View style={styles.typeContainer}>
-                  <TouchableOpacity
-                    style={[
-                      styles.typeOption,
-                      tipo === 'unidad' && styles.typeOptionSelected,
-                    ]}
-                    onPress={() => setTipo('unidad')}
-                  >
-                    <Text
-                      style={[
-                        styles.typeOptionText,
-                        tipo === 'unidad' && styles.typeOptionTextSelected,
-                      ]}
-                    >
-                      Por unidad
-                    </Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[
-                      styles.typeOption,
-                      tipo === 'kilo' && styles.typeOptionSelected,
-                    ]}
-                    onPress={() => setTipo('kilo')}
-                  >
-                    <Text
-                      style={[
-                        styles.typeOptionText,
-                        tipo === 'kilo' && styles.typeOptionTextSelected,
-                      ]}
-                    >
-                      Por kilo
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-
-                <Text style={styles.label}>
-                  Precio {tipo === 'kilo' ? 'por kilo' : 'por unidad'}
-                </Text>
-
-                <View style={styles.priceInputContainer}>
-                  <Text style={styles.currency}>S/</Text>
-                  <TextInput
-                    style={styles.priceInput}
-                    placeholder="0.00"
-                    placeholderTextColor="#A99CAF"
-                    value={precio}
-                    onChangeText={setPrecio}
-                    keyboardType="decimal-pad"
-                  />
-                </View>
-
-                <TouchableOpacity
-                  style={[
-                    styles.saveButton,
-                    guardando && styles.saveButtonDisabled,
-                  ]}
-                  onPress={guardarProducto}
-                  disabled={guardando}
-                >
-                  {guardando ? (
-                    <ActivityIndicator color={COLORS.white} />
-                  ) : (
-                    <Text style={styles.saveButtonText}>
-                      {productoEditando
-                        ? 'Guardar cambios'
-                        : 'Registrar producto'}
-                    </Text>
-                  )}
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.cancelButton}
-                  onPress={() => setModalVisible(false)}
-                  disabled={guardando}
-                >
-                  <Text style={styles.cancelButtonText}>Cancelar</Text>
-                </TouchableOpacity>
-                </ScrollView>
-              </View>
-            </KeyboardAvoidingView>
+                    {activo ? (
+                      <LinearGradient
+                        colors={['#5D248C', '#8C3AC8']}
+                        start={{ x: 0, y: 0 }}
+                        end={{ x: 1, y: 0 }}
+                        style={styles.chipActive}
+                      >
+                        <Ionicons name={cat.icon} size={17} color="#FFFFFF" />
+                        <Text style={styles.chipTextActive}>{cat.label}</Text>
+                      </LinearGradient>
+                    ) : (
+                      <View style={styles.chip}>
+                        <Ionicons
+                          name={cat.icon}
+                          size={17}
+                          color={IOS_COLORS.textSecondary}
+                        />
+                        <Text style={styles.chipText}>{cat.label}</Text>
+                      </View>
+                    )}
+                  </AnimatedPressable>
+                );
+              })}
+            </ScrollView>
           </View>
-        </Modal>
+
+          <FlatList
+            data={cargando ? [] : productosFiltrados}
+            keyExtractor={(item) => String(item.id)}
+            renderItem={({ item, index }) => (
+              <ProductCard
+                producto={item}
+                index={index}
+                onEdit={abrirEditarProducto}
+                onDelete={confirmarEliminar}
+                onPressImage={abrirEditarProducto}
+              />
+            )}
+            ListHeaderComponent={listHeader}
+            ListEmptyComponent={renderEmpty}
+            contentContainerStyle={[
+              styles.listContent,
+              { paddingBottom: Math.max(insets.bottom, 24) + 16 },
+            ]}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            refreshControl={
+              <RefreshControl
+                refreshing={refrescando}
+                onRefresh={() => void cargarProductos(true)}
+                tintColor={IOS_COLORS.primary}
+                colors={[IOS_COLORS.primary]}
+              />
+            }
+          />
+        </View>
+
+        <ProductFormModal
+          key={`${productoEditando?.id ?? 'nuevo'}-${modalSession}`}
+          visible={modalVisible}
+          productoEditando={productoEditando}
+          guardando={guardando}
+          onClose={() => setModalVisible(false)}
+          onSave={guardarProducto}
+        />
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -523,471 +692,245 @@ const styles = StyleSheet.create({
   flex: {
     flex: 1,
   },
-
   safeArea: {
     flex: 1,
-    backgroundColor: COLORS.background,
+    backgroundColor: IOS_COLORS.background,
   },
-
-  header: {
-    backgroundColor: COLORS.purple,
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 23,
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderBottomLeftRadius: 27,
-    borderBottomRightRadius: 27,
-  },
-
-  backButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 14,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-
-  backText: {
-    color: COLORS.white,
-    fontSize: 34,
-    lineHeight: 38,
-    marginTop: -4,
-  },
-
-  headerText: {
+  bodyContainer: {
     flex: 1,
-    marginLeft: 12,
+    backgroundColor: IOS_COLORS.background,
   },
-
-  headerTitle: {
-    color: COLORS.white,
-    fontSize: 23,
-    fontWeight: '900',
+  searchWrapper: {
+    paddingHorizontal: 20,
+    paddingTop: 2,
+    paddingBottom: 12,
+    backgroundColor: IOS_COLORS.background,
   },
-
-  headerSubtitle: {
-    color: '#E9D9F4',
-    fontSize: 12,
-    marginTop: 3,
+  listContent: {
+    flexGrow: 1,
+    paddingHorizontal: 20,
+    paddingTop: 4,
   },
-
-  headerCount: {
-    backgroundColor: COLORS.white,
-    borderRadius: 15,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    alignItems: 'center',
-    minWidth: 65,
-  },
-
-  headerCountNumber: {
-    color: COLORS.purple,
-    fontSize: 19,
-    fontWeight: '900',
-  },
-
-  headerCountLabel: {
-    color: COLORS.gray,
-    fontSize: 9,
-    fontWeight: '700',
-  },
-
-  content: {
-    paddingHorizontal: 19,
-    paddingTop: 22,
-  },
-
   searchBox: {
-    height: 52,
-    backgroundColor: COLORS.white,
-    borderRadius: 16,
+    height: 48,
+    backgroundColor: IOS_COLORS.searchFill,
+    borderRadius: 14,
     paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.border,
   },
-
-  searchIcon: {
-    color: COLORS.purple,
-    fontSize: 29,
-    marginRight: 9,
-  },
-
   searchInput: {
     flex: 1,
-    color: COLORS.text,
-    fontSize: 14,
+    color: IOS_COLORS.textPrimary,
+    fontSize: 17,
+    marginLeft: 10,
   },
-
-  clearText: {
-    color: COLORS.purple,
-    fontSize: 24,
-    paddingHorizontal: 5,
-  },
-
-  sectionHeader: {
-    marginTop: 26,
-    marginBottom: 16,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  clearButton: {
+    width: 40,
+    height: 40,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-
-  sectionTitle: {
-    color: COLORS.darkPurple,
-    fontSize: 21,
-    fontWeight: '900',
+  noticeBanner: {
+    marginTop: 14,
+    backgroundColor: IOS_COLORS.primarySoft,
+    borderRadius: IOS_RADIUS.md,
+    padding: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderWidth: 1,
+    borderColor: IOS_COLORS.border,
   },
-
-  sectionSubtitle: {
-    color: COLORS.gray,
-    fontSize: 12,
-    marginTop: 4,
+  noticeBannerText: {
+    flex: 1,
+    color: IOS_COLORS.primaryDark,
+    fontSize: 15,
+    lineHeight: 21,
   },
-
-  addButton: {
-    backgroundColor: COLORS.purple,
-    borderRadius: 13,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-  },
-
-  addButtonText: {
-    color: COLORS.white,
-    fontSize: 12,
+  bold: {
     fontWeight: '800',
   },
-
+  sectionHeader: {
+    marginTop: 22,
+    marginBottom: 14,
+  },
+  sectionTitleWrap: {
+    gap: 3,
+  },
+  sectionTitle: {
+    color: IOS_COLORS.textPrimary,
+    fontSize: 22,
+    fontWeight: '800',
+  },
+  sectionSubtitle: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 15,
+  },
+  addMainWrap: {
+    marginBottom: 16,
+  },
+  addMainButton: {
+    height: IOS_TOUCH.primaryButtonHeight,
+    borderRadius: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    shadowColor: '#5D248C',
+    shadowOpacity: 0.28,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 4,
+  },
+  chipsRow: {
+    gap: 8,
+    paddingTop: 12,
+    paddingBottom: 2,
+  },
+  chip: {
+    minHeight: 40,
+    paddingHorizontal: 14,
+    borderRadius: IOS_RADIUS.full,
+    backgroundColor: IOS_COLORS.surface,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    shadowColor: IOS_COLORS.shadow,
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
+  },
+  chipActive: {
+    minHeight: 40,
+    paddingHorizontal: 15,
+    borderRadius: IOS_RADIUS.full,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  chipText: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  chipTextActive: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  addMainButtonText: {
+    color: IOS_COLORS.textOnPrimary,
+    fontSize: 18,
+    fontWeight: '800',
+  },
+  sampleBanner: {
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.lg,
+    padding: 16,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: IOS_COLORS.border,
+    gap: 14,
+  },
+  sampleBannerTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  sampleBannerIcon: {
+    width: 46,
+    height: 46,
+    borderRadius: 14,
+    backgroundColor: IOS_COLORS.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sampleBannerTextWrap: {
+    flex: 1,
+  },
+  sampleBannerTitle: {
+    color: IOS_COLORS.textPrimary,
+    fontSize: 17,
+    fontWeight: '700',
+  },
+  sampleBannerDesc: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 15,
+    lineHeight: 20,
+    marginTop: 2,
+  },
+  sampleBannerBtn: {
+    minHeight: IOS_TOUCH.minHeight,
+    borderRadius: IOS_RADIUS.sm,
+    backgroundColor: IOS_COLORS.primarySoft,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+  },
+  sampleBannerBtnText: {
+    color: IOS_COLORS.primaryDark,
+    fontSize: 16,
+    fontWeight: '700',
+  },
   loadingContainer: {
     alignItems: 'center',
-    paddingVertical: 55,
+    paddingVertical: 56,
+    gap: 14,
   },
-
   loadingText: {
-    color: COLORS.gray,
-    marginTop: 12,
-    fontSize: 13,
+    color: IOS_COLORS.textSecondary,
+    fontSize: 16,
+    fontWeight: '600',
   },
-
   emptyCard: {
-    backgroundColor: COLORS.white,
-    borderRadius: 22,
-    padding: 25,
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.lg,
+    padding: 28,
     alignItems: 'center',
     marginTop: 8,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: IOS_COLORS.border,
   },
-
-  emptyIcon: {
-    width: 65,
-    height: 65,
+  emptyIconBox: {
+    width: 72,
+    height: 72,
     borderRadius: 22,
-    backgroundColor: COLORS.lightPurple,
+    backgroundColor: IOS_COLORS.primarySoft,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 15,
+    marginBottom: 16,
   },
-
-  emptySymbol: {
-    color: COLORS.purple,
-    fontSize: 34,
-    fontWeight: '800',
-  },
-
   emptyTitle: {
-    color: COLORS.darkPurple,
-    fontSize: 17,
-    fontWeight: '900',
+    color: IOS_COLORS.textPrimary,
+    fontSize: 20,
+    fontWeight: '800',
     textAlign: 'center',
   },
-
   emptyDescription: {
-    color: COLORS.gray,
-    fontSize: 12,
-    lineHeight: 19,
+    color: IOS_COLORS.textSecondary,
+    fontSize: 16,
+    lineHeight: 23,
     textAlign: 'center',
     marginTop: 8,
   },
-
   emptyButton: {
-    backgroundColor: COLORS.purple,
-    borderRadius: 13,
-    paddingHorizontal: 18,
-    paddingVertical: 13,
-    marginTop: 19,
+    minHeight: IOS_TOUCH.buttonHeight,
+    backgroundColor: IOS_COLORS.primary,
+    borderRadius: IOS_RADIUS.md,
+    paddingHorizontal: 22,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 20,
   },
-
   emptyButtonText: {
-    color: COLORS.white,
+    color: IOS_COLORS.textOnPrimary,
     fontWeight: '800',
-    fontSize: 12,
-  },
-
-  productCard: {
-    backgroundColor: COLORS.white,
-    borderRadius: 19,
-    padding: 14,
-    marginBottom: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    elevation: 2,
-    shadowColor: '#54316F',
-    shadowOpacity: 0.04,
-    shadowRadius: 5,
-    shadowOffset: { width: 0, height: 2 },
-  },
-
-  productIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: 15,
-    backgroundColor: COLORS.lightPurple,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-
-  productSymbol: {
-    color: COLORS.purple,
-    fontSize: 27,
-    fontWeight: '800',
-  },
-
-  productInfo: {
-    flex: 1,
-    marginLeft: 12,
-  },
-
-  productName: {
-    color: COLORS.darkPurple,
-    fontSize: 14,
-    fontWeight: '900',
-  },
-
-  productType: {
-    color: COLORS.gray,
-    fontSize: 10,
-    marginTop: 4,
-  },
-
-  productPrice: {
-    color: COLORS.purple,
-    fontSize: 14,
-    fontWeight: '900',
-    marginTop: 6,
-  },
-
-  priceUnit: {
-    color: COLORS.gray,
-    fontSize: 10,
-    fontWeight: '500',
-  },
-
-  productActions: {
-    alignItems: 'flex-end',
-    gap: 7,
-  },
-
-  editButton: {
-    backgroundColor: COLORS.lightPurple,
-    borderRadius: 9,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-
-  editButtonText: {
-    color: COLORS.purple,
-    fontSize: 10,
-    fontWeight: '800',
-  },
-
-  deleteButton: {
-    backgroundColor: COLORS.redLight,
-    borderRadius: 9,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-
-  deleteButtonText: {
-    color: COLORS.red,
-    fontSize: 10,
-    fontWeight: '800',
-  },
-
-  footerSpace: {
-    height: 30,
-  },
-
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(48,34,59,0.48)',
-    justifyContent: 'flex-end',
-  },
-
-  modalKeyboard: {
-    justifyContent: 'flex-end',
-    maxHeight: '100%',
-  },
-
-  modalCard: {
-    flexShrink: 1,
-    backgroundColor: COLORS.white,
-    borderTopLeftRadius: 27,
-    borderTopRightRadius: 27,
-    paddingHorizontal: 23,
-    paddingTop: 12,
-    paddingBottom: 28,
-  },
-
-  modalHandle: {
-    width: 42,
-    height: 5,
-    borderRadius: 5,
-    backgroundColor: COLORS.lightPurple,
-    alignSelf: 'center',
-    marginBottom: 20,
-  },
-
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 23,
-  },
-
-  modalTitle: {
-    color: COLORS.darkPurple,
-    fontSize: 22,
-    fontWeight: '900',
-  },
-
-  modalSubtitle: {
-    color: COLORS.gray,
-    fontSize: 11,
-    marginTop: 5,
-  },
-
-  closeButton: {
-    width: 34,
-    height: 34,
-    borderRadius: 12,
-    backgroundColor: COLORS.palePurple,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-
-  closeText: {
-    color: COLORS.darkPurple,
-    fontSize: 25,
-    lineHeight: 28,
-  },
-
-  label: {
-    color: COLORS.darkPurple,
-    fontSize: 12,
-    fontWeight: '800',
-    marginBottom: 8,
-    marginTop: 13,
-  },
-
-  input: {
-    height: 50,
-    borderRadius: 13,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    paddingHorizontal: 14,
-    color: COLORS.text,
-    backgroundColor: COLORS.background,
-    fontSize: 13,
-  },
-
-  typeContainer: {
-    flexDirection: 'row',
-    gap: 10,
-  },
-
-  typeOption: {
-    flex: 1,
-    height: 47,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.background,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-
-  typeOptionSelected: {
-    backgroundColor: COLORS.lightPurple,
-    borderColor: COLORS.purple,
-  },
-
-  typeOptionText: {
-    color: COLORS.gray,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-
-  typeOptionTextSelected: {
-    color: COLORS.darkPurple,
-  },
-
-  priceInputContainer: {
-    height: 50,
-    borderRadius: 13,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.background,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 14,
-  },
-
-  currency: {
-    color: COLORS.purple,
-    fontWeight: '900',
-    fontSize: 15,
-    marginRight: 10,
-  },
-
-  priceInput: {
-    flex: 1,
-    color: COLORS.text,
-    fontSize: 14,
-  },
-
-  saveButton: {
-    height: 51,
-    borderRadius: 14,
-    backgroundColor: COLORS.purple,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 25,
-  },
-
-  saveButtonDisabled: {
-    opacity: 0.65,
-  },
-
-  saveButtonText: {
-    color: COLORS.white,
-    fontSize: 13,
-    fontWeight: '900',
-  },
-
-  cancelButton: {
-    alignItems: 'center',
-    paddingVertical: 14,
-  },
-
-  cancelButtonText: {
-    color: COLORS.gray,
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 16,
   },
 });

@@ -1,21 +1,25 @@
-
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  View,
+  ActivityIndicator,
+  Alert,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
-  StyleSheet,
-  ScrollView,
-  Modal,
-  Alert,
-  ActivityIndicator,
-  RefreshControl,
-  KeyboardAvoidingView,
-  Platform,
+  View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { StatusBar } from 'expo-status-bar';
+import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
+
+import { AnimatedPressable } from '@/components/animated-pressable';
+import { IosScreenHeader } from '@/components/ios-screen-header';
+import { IOS_COLORS, IOS_RADIUS, IOS_TOUCH } from '@/constants/colors';
 import { supabase } from '@/lib/supabase';
 
 type Movimiento = {
@@ -26,26 +30,31 @@ type Movimiento = {
   fecha: string;
 };
 
-const COLORS = {
-  purple: '#652A91',
-  darkPurple: '#54316F',
-  lightPurple: '#E8D8F3',
-  palePurple: '#F5EEFA',
-  pastelPurple: '#C9A9E0',
-  yellow: '#FFD044',
-  white: '#FFFFFF',
-  background: '#F7F2FA',
-  text: '#30223B',
-  gray: '#887D91',
-  border: '#E8DDEF',
-  green: '#239B56',
-  greenLight: '#E8F5ED',
-  red: '#D65B5B',
-  redLight: '#FCECEC',
+const dinero = (valor: number) => `S/ ${Number(valor || 0).toFixed(2)}`;
+
+const fechaBonita = (fecha: string) => {
+  if (!fecha) return '';
+  const fechaNormalizada = fecha.includes('T') ? fecha : fecha.replace(' ', 'T');
+  const date = new Date(
+    fechaNormalizada.includes('Z') || /[+-]\d{2}:\d{2}$/.test(fechaNormalizada)
+      ? fechaNormalizada
+      : `${fechaNormalizada}-05:00`
+  );
+  if (Number.isNaN(date.getTime())) return fecha;
+
+  return date.toLocaleString('es-PE', {
+    timeZone: 'America/Lima',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
 };
 
 export default function MovimientosScreen() {
-  const router = useRouter();
+  const insets = useSafeAreaInsets();
 
   const [movimientos, setMovimientos] = useState<Movimiento[]>([]);
   const [cargando, setCargando] = useState(true);
@@ -55,37 +64,7 @@ export default function MovimientosScreen() {
   const [monto, setMonto] = useState('');
   const [guardando, setGuardando] = useState(false);
 
-  const dinero = (valor: number) =>
-    `S/ ${Number(valor || 0).toFixed(2)}`;
-
-  const fechaBonita = (fecha: string) => {
-    if (!fecha) return '';
-
-    const fechaNormalizada = fecha.includes('T')
-      ? fecha
-      : fecha.replace(' ', 'T');
-
-    const date = new Date(
-      fechaNormalizada.includes('Z') ||
-      /[+-]\d{2}:\d{2}$/.test(fechaNormalizada)
-        ? fechaNormalizada
-        : `${fechaNormalizada}-05:00`
-    );
-
-    if (isNaN(date.getTime())) return fecha;
-
-    return date.toLocaleString('es-PE', {
-      timeZone: 'America/Lima',
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    });
-  };
-
-  const cargarMovimientos = useCallback(async () => {
+  const obtenerMovimientos = useCallback(async () => {
     try {
       const {
         data: { user },
@@ -102,7 +81,6 @@ export default function MovimientosScreen() {
           .select('id, monto, fecha_abono, observacion, deudor_id')
           .eq('owner_id', user.id)
           .order('fecha_abono', { ascending: false }),
-
         supabase
           .from('movimientos')
           .select('id, tipo, descripcion, monto, fecha_movimiento')
@@ -121,41 +99,32 @@ export default function MovimientosScreen() {
       if (clientesRes.error) throw clientesRes.error;
 
       const nombres = new Map<number, string>();
+      (clientesRes.data || []).forEach((c: any) => nombres.set(c.id, c.nombre));
 
-      (clientesRes.data || []).forEach((cliente: any) => {
-        nombres.set(cliente.id, cliente.nombre);
-      });
+      const ingresos: Movimiento[] = (abonosRes.data || []).map((abono: any) => ({
+        id: `abono-${abono.id}`,
+        tipo: 'ingreso',
+        descripcion: `Abono de ${nombres.get(abono.deudor_id) || 'Cliente'}${
+          abono.observacion ? ` - ${abono.observacion}` : ''
+        }`,
+        monto: Number(abono.monto),
+        fecha: abono.fecha_abono,
+      }));
 
-      const ingresos: Movimiento[] = (abonosRes.data || []).map(
-        (abono: any) => ({
-          id: `abono-${abono.id}`,
-          tipo: 'ingreso',
-          descripcion: `Abono de ${nombres.get(abono.deudor_id) || 'Cliente'}${
-            abono.observacion ? ` - ${abono.observacion}` : ''
-          }`,
-          monto: Number(abono.monto),
-          fecha: abono.fecha_abono,
-        })
-      );
-
-      const gastos: Movimiento[] = (gastosRes.data || []).map(
-        (gasto: any) => ({
-          id: `gasto-${gasto.id}`,
-          tipo: 'gasto',
-          descripcion: gasto.descripcion,
-          monto: Number(gasto.monto),
-          fecha: gasto.fecha_movimiento,
-        })
-      );
+      const gastos: Movimiento[] = (gastosRes.data || []).map((gasto: any) => ({
+        id: `gasto-${gasto.id}`,
+        tipo: 'gasto',
+        descripcion: gasto.descripcion,
+        monto: Number(gasto.monto),
+        fecha: gasto.fecha_movimiento,
+      }));
 
       const todos = [...ingresos, ...gastos].sort(
-        (a, b) =>
-          new Date(b.fecha).getTime() - new Date(a.fecha).getTime()
+        (a, b) => new Date(b.fecha).getTime() - new Date(a.fecha).getTime()
       );
 
       setMovimientos(todos);
     } catch (error: any) {
-      console.error('Error cargando movimientos:', error);
       Alert.alert(
         'Error',
         error?.message || 'No se pudieron cargar los movimientos.'
@@ -167,8 +136,16 @@ export default function MovimientosScreen() {
   }, []);
 
   useEffect(() => {
-    cargarMovimientos();
-  }, [cargarMovimientos]);
+    let activo = true;
+    const iniciar = async () => {
+      await Promise.resolve();
+      if (activo) await obtenerMovimientos();
+    };
+    void iniciar();
+    return () => {
+      activo = false;
+    };
+  }, [obtenerMovimientos]);
 
   const totalIngresos = useMemo(
     () =>
@@ -190,12 +167,10 @@ export default function MovimientosScreen() {
 
   const registrarGasto = async () => {
     const montoNumerico = Number(monto.replace(',', '.'));
-
     if (!descripcion.trim()) {
-      Alert.alert('Descripción requerida', 'Escribe el motivo del gasto.');
+      Alert.alert('Falta el motivo', 'Escribe en qué se realizó el gasto.');
       return;
     }
-
     if (!monto.trim() || !Number.isFinite(montoNumerico) || montoNumerico <= 0) {
       Alert.alert('Monto inválido', 'Ingresa un monto mayor a cero.');
       return;
@@ -203,7 +178,6 @@ export default function MovimientosScreen() {
 
     try {
       setGuardando(true);
-
       const {
         data: { user },
         error: usuarioError,
@@ -225,692 +199,492 @@ export default function MovimientosScreen() {
       setModalVisible(false);
       setDescripcion('');
       setMonto('');
+      setActualizando(true);
+      await obtenerMovimientos();
 
-      await cargarMovimientos();
-
-      Alert.alert(
-        '¡Gasto registrado!',
-        'El movimiento se guardó correctamente.'
-      );
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
+      Alert.alert('¡Gasto registrado!', 'El movimiento se guardó correctamente.');
     } catch (error: any) {
-      console.error('Error registrando gasto:', error);
-      Alert.alert(
-        'Error',
-        error?.message || 'No se pudo registrar el gasto.'
-      );
+      if (Platform.OS !== 'web') {
+        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      }
+      Alert.alert('Error', error?.message || 'No se pudo registrar el gasto.');
     } finally {
       setGuardando(false);
     }
   };
 
-  if (cargando) {
-    return (
-      <SafeAreaView style={styles.loading}>
-        <ActivityIndicator size="large" color={COLORS.purple} />
-        <Text style={styles.loadingText}>Cargando movimientos...</Text>
-      </SafeAreaView>
-    );
-  }
-
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.header}>
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => router.back()}
-        >
-          <Text style={styles.backText}>‹</Text>
-        </TouchableOpacity>
+    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
+      <StatusBar style="dark" />
 
-        <View>
-          <Text style={styles.headerTitle}>Movimientos</Text>
-          <Text style={styles.headerSubtitle}>Ingresos y gastos</Text>
+      <IosScreenHeader
+        title="Movimientos"
+        subtitle="Ingresos y gastos"
+        badgeNumber={movimientos.length}
+        badgeLabel="Total"
+      />
+
+      {cargando ? (
+        <View style={styles.centerBox}>
+          <ActivityIndicator size="large" color={IOS_COLORS.primary} />
+          <Text style={styles.loadingText}>Cargando movimientos...</Text>
         </View>
-      </View>
+      ) : (
+        <ScrollView
+          style={styles.body}
+          contentContainerStyle={[
+            styles.content,
+            { paddingBottom: Math.max(insets.bottom, 24) + 16 },
+          ]}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={actualizando}
+              onRefresh={() => {
+                setActualizando(true);
+                void obtenerMovimientos();
+              }}
+              tintColor={IOS_COLORS.primary}
+              colors={[IOS_COLORS.primary]}
+            />
+          }
+        >
+          {/* Tarjeta de Balance */}
+          <View style={styles.balanceCard}>
+            <Text style={styles.balanceKicker}>BALANCE ACTUAL</Text>
+            <Text style={styles.balanceAmount}>{dinero(balance)}</Text>
+            <Text style={styles.balanceDesc}>
+              Ingresos menos gastos registrados
+            </Text>
+          </View>
 
-      <ScrollView
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={actualizando}
-            onRefresh={() => {
-              setActualizando(true);
-              cargarMovimientos();
-            }}
-            colors={[COLORS.purple]}
-            tintColor={COLORS.purple}
-          />
-        }
-      >
-        <View style={styles.balanceCard}>
-          <View style={styles.balanceTop}>
-            <Text style={styles.balanceLabel}>BALANCE ACTUAL</Text>
-            <View style={styles.balanceIcon}>
-              <Text style={styles.balanceIconText}>S/</Text>
+          <View style={styles.summaryRow}>
+            <View style={styles.summaryCard}>
+              <View style={styles.incomeIcon}>
+                <Ionicons
+                  name="arrow-down"
+                  size={22}
+                  color={IOS_COLORS.success}
+                />
+              </View>
+              <Text style={styles.summaryLabel}>Ingresos</Text>
+              <Text style={styles.incomeAmount}>{dinero(totalIngresos)}</Text>
+            </View>
+
+            <View style={styles.summaryCard}>
+              <View style={styles.expenseIcon}>
+                <Ionicons name="arrow-up" size={22} color={IOS_COLORS.danger} />
+              </View>
+              <Text style={styles.summaryLabel}>Gastos</Text>
+              <Text style={styles.expenseAmount}>{dinero(totalGastos)}</Text>
             </View>
           </View>
 
-          <Text style={styles.balanceAmount}>{dinero(balance)}</Text>
+          <AnimatedPressable
+            style={styles.addMainButton}
+            haptic="medium"
+            onPress={() => {
+              setDescripcion('');
+              setMonto('');
+              setModalVisible(true);
+            }}
+          >
+            <Ionicons
+              name="add-circle-outline"
+              size={24}
+              color={IOS_COLORS.textOnPrimary}
+            />
+            <Text style={styles.addMainButtonText}>Registrar gasto</Text>
+          </AnimatedPressable>
 
-          <Text style={styles.balanceDescription}>
-            Ingresos menos gastos registrados
+          <Text style={styles.sectionTitle}>Historial de movimientos</Text>
+          <Text style={styles.sectionSubtitle}>
+            Todos tus ingresos y gastos recientes
           </Text>
 
-          <View style={styles.balanceDecoration} />
-        </View>
-
-        <View style={styles.summaryRow}>
-          <View style={styles.summaryCard}>
-            <View style={styles.summaryIconIncome}>
-              <Text style={styles.summaryIconText}>↓</Text>
-            </View>
-            <Text style={styles.summaryLabel}>Ingresos</Text>
-            <Text style={styles.incomeAmount}>
-              {dinero(totalIngresos)}
-            </Text>
-          </View>
-
-          <View style={styles.summaryCard}>
-            <View style={styles.summaryIconExpense}>
-              <Text style={styles.summaryIconExpenseText}>↑</Text>
-            </View>
-            <Text style={styles.summaryLabel}>Gastos</Text>
-            <Text style={styles.expenseAmount}>
-              {dinero(totalGastos)}
-            </Text>
-          </View>
-        </View>
-
-        <TouchableOpacity
-          style={styles.addButton}
-          onPress={() => {
-            setDescripcion('');
-            setMonto('');
-            setModalVisible(true);
-          }}
-          activeOpacity={0.85}
-        >
-          <Text style={styles.addButtonText}>＋ Registrar gasto</Text>
-        </TouchableOpacity>
-
-        <View style={styles.sectionHeader}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.sectionTitle}>
-              Historial de movimientos
-            </Text>
-            <Text style={styles.sectionSubtitle}>
-              Todos tus ingresos y gastos
-            </Text>
-          </View>
-
-          <Text style={styles.count}>{movimientos.length}</Text>
-        </View>
-
-        {movimientos.length === 0 ? (
-          <View style={styles.emptyCard}>
-            <View style={styles.emptyIcon}>
-              <Text style={styles.emptyIconText}>↕</Text>
-            </View>
-            <Text style={styles.emptyTitle}>Sin movimientos</Text>
-            <Text style={styles.emptyText}>
-              Cuando registres abonos o gastos, aparecerán aquí.
-            </Text>
-          </View>
-        ) : (
-          movimientos.map((movimiento) => (
-            <View key={movimiento.id} style={styles.movementCard}>
-              <View
-                style={[
-                  styles.movementIcon,
-                  movimiento.tipo === 'ingreso'
-                    ? styles.incomeIcon
-                    : styles.expenseIcon,
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.iconText,
-                    movimiento.tipo === 'ingreso'
-                      ? styles.incomeText
-                      : styles.expenseText,
-                  ]}
-                >
-                  {movimiento.tipo === 'ingreso' ? '↓' : '↑'}
-                </Text>
-              </View>
-
-              <View style={styles.movementInfo}>
-                <Text style={styles.movementDescription}>
-                  {movimiento.descripcion}
-                </Text>
-                <Text style={styles.movementDate}>
-                  {fechaBonita(movimiento.fecha)}
-                </Text>
-                <Text
-                  style={[
-                    styles.movementType,
-                    movimiento.tipo === 'ingreso'
-                      ? styles.incomeText
-                      : styles.expenseText,
-                  ]}
-                >
-                  {movimiento.tipo === 'ingreso' ? 'Ingreso' : 'Gasto'}
-                </Text>
-              </View>
-
-              <Text
-                style={[
-                  styles.movementAmount,
-                  movimiento.tipo === 'ingreso'
-                    ? styles.incomeText
-                    : styles.expenseText,
-                ]}
-              >
-                {movimiento.tipo === 'ingreso' ? '+' : '-'}
-                {dinero(movimiento.monto)}
+          {movimientos.length === 0 ? (
+            <View style={styles.emptyCard}>
+              <Ionicons
+                name="swap-vertical-outline"
+                size={36}
+                color={IOS_COLORS.primary}
+              />
+              <Text style={styles.emptyTitle}>Sin movimientos</Text>
+              <Text style={styles.emptyDesc}>
+                Cuando registres abonos o gastos, aparecerán aquí.
               </Text>
             </View>
-          ))
-        )}
-      </ScrollView>
+          ) : (
+            movimientos.map((m) => {
+              const esIngreso = m.tipo === 'ingreso';
+              return (
+                <View key={m.id} style={styles.movementCard}>
+                  <View
+                    style={[
+                      styles.movementIcon,
+                      esIngreso ? styles.incomeIcon : styles.expenseIcon,
+                    ]}
+                  >
+                    <Ionicons
+                      name={esIngreso ? 'arrow-down' : 'arrow-up'}
+                      size={22}
+                      color={esIngreso ? IOS_COLORS.success : IOS_COLORS.danger}
+                    />
+                  </View>
 
+                  <View style={styles.flex}>
+                    <Text style={styles.movementDesc}>{m.descripcion}</Text>
+                    <Text style={styles.movementDate}>
+                      {fechaBonita(m.fecha)}
+                    </Text>
+                  </View>
+
+                  <Text
+                    style={[
+                      styles.movementAmount,
+                      esIngreso ? styles.incomeText : styles.expenseText,
+                    ]}
+                  >
+                    {esIngreso ? '+' : '-'}
+                    {dinero(m.monto)}
+                  </Text>
+                </View>
+              );
+            })
+          )}
+        </ScrollView>
+      )}
+
+      {/* Modal Registrar Gasto */}
       <Modal
         visible={modalVisible}
         transparent
         animationType="slide"
+        statusBarTranslucent
         onRequestClose={() => setModalVisible(false)}
       >
-        <KeyboardAvoidingView
-          style={styles.overlay}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
-          <View style={styles.modal}>
-            <View style={styles.modalHandle} />
-
-            <View style={styles.modalHeader}>
-              <View>
-                <Text style={styles.modalTitle}>Registrar gasto</Text>
-                <Text style={styles.modalSubtitle}>
-                  Añade una salida de dinero
-                </Text>
+        <View style={styles.modalOverlay}>
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            style={styles.modalKeyboard}
+          >
+            <View
+              style={[
+                styles.modalSheet,
+                { paddingBottom: Math.max(insets.bottom, 20) + 8 },
+              ]}
+            >
+              <View style={styles.modalHandle} />
+              <View style={styles.modalHeader}>
+                <View style={styles.flex}>
+                  <Text style={styles.modalTitle}>Registrar gasto</Text>
+                  <Text style={styles.modalSubtitle}>
+                    Añade una salida de dinero
+                  </Text>
+                </View>
+                <AnimatedPressable
+                  style={styles.closeBtn}
+                  haptic="light"
+                  onPress={() => setModalVisible(false)}
+                  disabled={guardando}
+                >
+                  <Ionicons name="close" size={24} color={IOS_COLORS.textPrimary} />
+                </AnimatedPressable>
               </View>
 
-              <TouchableOpacity
-                style={styles.closeButton}
-                onPress={() => setModalVisible(false)}
+              <ScrollView
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator={false}
               >
-                <Text style={styles.closeText}>×</Text>
-              </TouchableOpacity>
+                <Text style={styles.label}>Descripción</Text>
+                <TextInput
+                  style={styles.input}
+                  placeholder="Ejemplo: Compra de bolsas"
+                  placeholderTextColor={IOS_COLORS.textTertiary}
+                  value={descripcion}
+                  onChangeText={setDescripcion}
+                />
+
+                <Text style={styles.label}>Monto (S/)</Text>
+                <TextInput
+                  style={styles.input}
+                  placeholder="0.00"
+                  placeholderTextColor={IOS_COLORS.textTertiary}
+                  value={monto}
+                  onChangeText={setMonto}
+                  keyboardType="decimal-pad"
+                />
+
+                <AnimatedPressable
+                  style={[styles.saveBtn, guardando && styles.disabled]}
+                  haptic="medium"
+                  onPress={registrarGasto}
+                  disabled={guardando}
+                >
+                  {guardando ? (
+                    <ActivityIndicator color={IOS_COLORS.textOnPrimary} />
+                  ) : (
+                    <>
+                      <Ionicons
+                        name="checkmark-circle-outline"
+                        size={22}
+                        color={IOS_COLORS.textOnPrimary}
+                      />
+                      <Text style={styles.saveBtnText}>Guardar gasto</Text>
+                    </>
+                  )}
+                </AnimatedPressable>
+
+                <AnimatedPressable
+                  style={styles.cancelBtn}
+                  haptic="light"
+                  onPress={() => setModalVisible(false)}
+                  disabled={guardando}
+                >
+                  <Text style={styles.cancelBtnText}>Cancelar</Text>
+                </AnimatedPressable>
+              </ScrollView>
             </View>
-
-            <Text style={styles.inputLabel}>Descripción</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Ejemplo: Compra de bolsas"
-              placeholderTextColor="#A99CAF"
-              value={descripcion}
-              onChangeText={setDescripcion}
-              maxLength={255}
-            />
-
-            <Text style={styles.inputLabel}>Monto del gasto</Text>
-            <TextInput
-              style={styles.input}
-              placeholder="Ejemplo: 25.00"
-              placeholderTextColor="#A99CAF"
-              value={monto}
-              onChangeText={setMonto}
-              keyboardType="decimal-pad"
-            />
-
-            <TouchableOpacity
-              style={[styles.saveButton, guardando && styles.disabled]}
-              onPress={registrarGasto}
-              disabled={guardando}
-            >
-              {guardando ? (
-                <ActivityIndicator color={COLORS.white} />
-              ) : (
-                <Text style={styles.saveButtonText}>Guardar gasto</Text>
-              )}
-            </TouchableOpacity>
-          </View>
-        </KeyboardAvoidingView>
+          </KeyboardAvoidingView>
+        </View>
       </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  flex: { flex: 1 },
+  safeArea: { flex: 1, backgroundColor: IOS_COLORS.background },
+  body: {
     flex: 1,
-    backgroundColor: COLORS.background,
+    backgroundColor: IOS_COLORS.background,
   },
-
-  loading: {
+  centerBox: {
     flex: 1,
+    backgroundColor: IOS_COLORS.background,
+    alignItems: 'center',
     justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: COLORS.background,
+    gap: 14,
   },
-
-  loadingText: {
-    marginTop: 12,
-    color: COLORS.gray,
-  },
-
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: COLORS.purple,
-    paddingHorizontal: 18,
-    paddingVertical: 15,
-    borderBottomLeftRadius: 25,
-    borderBottomRightRadius: 25,
-  },
-
-  backButton: {
-    width: 42,
-    height: 42,
-    borderRadius: 14,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 12,
-  },
-
-  backText: {
-    color: COLORS.white,
-    fontSize: 32,
-    lineHeight: 36,
-  },
-
-  headerTitle: {
-    color: COLORS.white,
-    fontSize: 21,
-    fontWeight: '900',
-  },
-
-  headerSubtitle: {
-    color: '#E9D9F4',
-    fontSize: 12,
-    marginTop: 3,
-  },
-
-  content: {
-    padding: 17,
-    paddingBottom: 35,
-  },
-
+  loadingText: { color: IOS_COLORS.textSecondary, fontSize: 16, fontWeight: '600' },
+  content: { paddingHorizontal: 20, paddingTop: 6 },
   balanceCard: {
-    backgroundColor: COLORS.darkPurple,
-    borderRadius: 22,
-    padding: 21,
-    marginBottom: 15,
-    overflow: 'hidden',
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.lg,
+    padding: 22,
+    marginBottom: 14,
+    shadowColor: IOS_COLORS.shadow,
+    shadowOpacity: 0.045,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 2,
   },
-
-  balanceTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+  balanceKicker: {
+    color: IOS_COLORS.primary,
+    fontSize: 13,
+    fontWeight: '700',
+    letterSpacing: 1,
   },
-
-  balanceLabel: {
-    color: '#E9D9F4',
-    fontSize: 11,
-    fontWeight: '900',
-    letterSpacing: 1.2,
-  },
-
-  balanceIcon: {
-    width: 37,
-    height: 37,
-    borderRadius: 13,
-    backgroundColor: COLORS.yellow,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-
-  balanceIconText: {
-    color: COLORS.darkPurple,
-    fontSize: 15,
-    fontWeight: '900',
-  },
-
   balanceAmount: {
-    color: COLORS.white,
-    fontSize: 30,
-    fontWeight: '900',
-    marginTop: 13,
+    color: IOS_COLORS.textPrimary,
+    fontSize: 34,
+    fontWeight: '800',
+    letterSpacing: -0.8,
+    marginTop: 4,
   },
-
-  balanceDescription: {
-    color: '#E9D9F4',
-    fontSize: 11,
-    marginTop: 7,
+  balanceDesc: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 15,
+    marginTop: 4,
   },
-
-  balanceDecoration: {
-    position: 'absolute',
-    width: 120,
-    height: 120,
-    borderRadius: 60,
-    backgroundColor: '#7947A0',
-    right: -45,
-    bottom: -75,
-  },
-
-  summaryRow: {
-    flexDirection: 'row',
-    gap: 12,
-    marginBottom: 17,
-  },
-
+  summaryRow: { flexDirection: 'row', gap: 12, marginBottom: 16 },
   summaryCard: {
     flex: 1,
-    backgroundColor: COLORS.white,
-    borderRadius: 18,
-    padding: 15,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-
-  summaryIconIncome: {
-    width: 34,
-    height: 34,
-    borderRadius: 11,
-    backgroundColor: COLORS.greenLight,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 10,
-  },
-
-  summaryIconText: {
-    color: COLORS.green,
-    fontSize: 22,
-    fontWeight: '900',
-  },
-
-  summaryIconExpense: {
-    width: 34,
-    height: 34,
-    borderRadius: 11,
-    backgroundColor: COLORS.redLight,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 10,
-  },
-
-  summaryIconExpenseText: {
-    color: COLORS.red,
-    fontSize: 22,
-    fontWeight: '900',
-  },
-
-  summaryLabel: {
-    color: COLORS.gray,
-    fontSize: 12,
-    fontWeight: '600',
-  },
-
-  incomeAmount: {
-    color: COLORS.green,
-    fontSize: 17,
-    fontWeight: '900',
-    marginTop: 7,
-  },
-
-  expenseAmount: {
-    color: COLORS.red,
-    fontSize: 17,
-    fontWeight: '900',
-    marginTop: 7,
-  },
-
-  addButton: {
-    backgroundColor: COLORS.purple,
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.lg,
     padding: 16,
-    borderRadius: 15,
-    alignItems: 'center',
-    marginBottom: 25,
+    borderWidth: 1,
+    borderColor: IOS_COLORS.border,
   },
-
-  addButtonText: {
-    color: COLORS.white,
-    fontSize: 15,
+  incomeIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: IOS_COLORS.successSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 8,
+  },
+  expenseIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: IOS_COLORS.dangerSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 8,
+  },
+  summaryLabel: { color: IOS_COLORS.textSecondary, fontSize: 14, fontWeight: '700' },
+  incomeAmount: {
+    color: IOS_COLORS.success,
+    fontSize: 20,
+    fontWeight: '900',
+    marginTop: 4,
+  },
+  expenseAmount: {
+    color: IOS_COLORS.danger,
+    fontSize: 20,
+    fontWeight: '900',
+    marginTop: 4,
+  },
+  addMainButton: {
+    height: IOS_TOUCH.primaryButtonHeight,
+    borderRadius: IOS_RADIUS.md,
+    backgroundColor: IOS_COLORS.primary,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    marginBottom: 8,
+  },
+  addMainButtonText: {
+    color: IOS_COLORS.textOnPrimary,
+    fontSize: 18,
     fontWeight: '800',
   },
-
-  sectionHeader: {
+  sectionTitle: {
+    color: IOS_COLORS.textPrimary,
+    fontSize: 22,
+    fontWeight: '800',
+    marginTop: 18,
+  },
+  sectionSubtitle: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 15,
+    marginTop: 3,
+    marginBottom: 14,
+  },
+  emptyCard: {
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.lg,
+    padding: 26,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: IOS_COLORS.border,
+    gap: 8,
+  },
+  emptyTitle: { color: IOS_COLORS.textPrimary, fontSize: 19, fontWeight: '800' },
+  emptyDesc: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 16,
+    textAlign: 'center',
+    lineHeight: 22,
+  },
+  movementCard: {
+    backgroundColor: IOS_COLORS.surface,
+    borderRadius: IOS_RADIUS.md,
+    padding: 16,
+    marginBottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderWidth: 1,
+    borderColor: IOS_COLORS.border,
+  },
+  movementIcon: {
+    width: 46,
+    height: 46,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 0,
+  },
+  movementDesc: { color: IOS_COLORS.textPrimary, fontSize: 16, fontWeight: '700' },
+  movementDate: { color: IOS_COLORS.textTertiary, fontSize: 14, marginTop: 3 },
+  movementAmount: { fontSize: 17, fontWeight: '900' },
+  incomeText: { color: IOS_COLORS.success },
+  expenseText: { color: IOS_COLORS.danger },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: IOS_COLORS.overlay,
+    justifyContent: 'flex-end',
+  },
+  modalKeyboard: { maxHeight: '90%' },
+  modalSheet: {
+    backgroundColor: IOS_COLORS.surface,
+    borderTopLeftRadius: IOS_RADIUS.xl,
+    borderTopRightRadius: IOS_RADIUS.xl,
+    paddingHorizontal: 22,
+    paddingTop: 12,
+  },
+  modalHandle: {
+    width: 44,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: IOS_COLORS.border,
+    alignSelf: 'center',
+    marginBottom: 16,
+  },
+  modalHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     marginBottom: 14,
   },
-
-  sectionTitle: {
-    color: COLORS.darkPurple,
-    fontSize: 17,
-    fontWeight: '900',
-  },
-
-  sectionSubtitle: {
-    color: COLORS.gray,
-    fontSize: 11,
-    marginTop: 4,
-  },
-
-  count: {
-    color: COLORS.purple,
-    backgroundColor: COLORS.lightPurple,
-    borderRadius: 20,
-    overflow: 'hidden',
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-    fontWeight: '800',
-    fontSize: 12,
-  },
-
-  movementCard: {
-    flexDirection: 'row',
+  modalTitle: { color: IOS_COLORS.textPrimary, fontSize: 24, fontWeight: '800' },
+  modalSubtitle: { color: IOS_COLORS.textSecondary, fontSize: 15, marginTop: 3 },
+  closeBtn: {
+    width: IOS_TOUCH.minHeight,
+    height: IOS_TOUCH.minHeight,
+    borderRadius: IOS_RADIUS.full,
+    backgroundColor: IOS_COLORS.surfaceMuted,
     alignItems: 'center',
-    backgroundColor: COLORS.white,
-    padding: 14,
-    borderRadius: 16,
-    marginBottom: 10,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-
-  movementIcon: {
-    width: 42,
-    height: 42,
-    borderRadius: 14,
     justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 11,
   },
-
-  incomeIcon: {
-    backgroundColor: COLORS.greenLight,
-  },
-
-  expenseIcon: {
-    backgroundColor: COLORS.redLight,
-  },
-
-  iconText: {
-    fontSize: 23,
-    fontWeight: '900',
-  },
-
-  movementInfo: {
-    flex: 1,
-  },
-
-  movementDescription: {
-    color: COLORS.darkPurple,
-    fontSize: 13,
-    fontWeight: '800',
-  },
-
-  movementDate: {
-    color: COLORS.gray,
-    fontSize: 10,
-    marginTop: 4,
-  },
-
-  movementType: {
-    fontSize: 10,
-    fontWeight: '800',
-    marginTop: 4,
-  },
-
-  movementAmount: {
-    fontSize: 13,
-    fontWeight: '900',
-    marginLeft: 5,
-  },
-
-  incomeText: {
-    color: COLORS.green,
-  },
-
-  expenseText: {
-    color: COLORS.red,
-  },
-
-  emptyCard: {
-    backgroundColor: COLORS.white,
-    borderRadius: 18,
-    padding: 25,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: COLORS.border,
-  },
-
-  emptyIcon: {
-    width: 58,
-    height: 58,
-    borderRadius: 20,
-    backgroundColor: COLORS.lightPurple,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 10,
-  },
-
-  emptyIconText: {
-    fontSize: 30,
-    color: COLORS.purple,
-  },
-
-  emptyTitle: {
-    color: COLORS.darkPurple,
-    fontSize: 15,
-    fontWeight: '800',
-  },
-
-  emptyText: {
-    color: COLORS.gray,
-    fontSize: 12,
-    textAlign: 'center',
-    marginTop: 6,
-    lineHeight: 18,
-  },
-
-  overlay: {
-    flex: 1,
-    backgroundColor: 'rgba(48,34,59,0.48)',
-    justifyContent: 'flex-end',
-  },
-
-  modal: {
-    backgroundColor: COLORS.white,
-    borderTopLeftRadius: 27,
-    borderTopRightRadius: 27,
-    paddingHorizontal: 22,
-    paddingTop: 13,
-    paddingBottom: Platform.OS === 'ios' ? 35 : 25,
-  },
-
-  modalHandle: {
-    width: 42,
-    height: 5,
-    borderRadius: 5,
-    backgroundColor: COLORS.border,
-    alignSelf: 'center',
-    marginBottom: 20,
-  },
-
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 20,
-  },
-
-  modalTitle: {
-    color: COLORS.darkPurple,
-    fontSize: 21,
-    fontWeight: '900',
-  },
-
-  modalSubtitle: {
-    color: COLORS.gray,
-    fontSize: 12,
-    marginTop: 4,
-  },
-
-  closeButton: {
-    width: 35,
-    height: 35,
-    borderRadius: 12,
-    backgroundColor: COLORS.palePurple,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-
-  closeText: {
-    color: COLORS.darkPurple,
-    fontSize: 23,
+  label: {
+    color: IOS_COLORS.textPrimary,
+    fontSize: 16,
     fontWeight: '700',
-  },
-
-  inputLabel: {
-    color: COLORS.darkPurple,
-    fontSize: 13,
-    fontWeight: '800',
+    marginTop: 14,
     marginBottom: 8,
-    marginTop: 12,
   },
-
   input: {
-    backgroundColor: COLORS.background,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 13,
-    paddingHorizontal: 14,
-    paddingVertical: 14,
-    color: COLORS.text,
-    fontSize: 14,
+    height: IOS_TOUCH.inputHeight,
+    borderRadius: IOS_RADIUS.sm,
+    borderWidth: 1.5,
+    borderColor: IOS_COLORS.border,
+    paddingHorizontal: 16,
+    color: IOS_COLORS.textPrimary,
+    backgroundColor: IOS_COLORS.background,
+    fontSize: 17,
   },
-
-  saveButton: {
-    backgroundColor: COLORS.purple,
-    padding: 16,
-    borderRadius: 13,
+  saveBtn: {
+    height: IOS_TOUCH.primaryButtonHeight,
+    backgroundColor: IOS_COLORS.primary,
+    borderRadius: IOS_RADIUS.md,
+    flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
     marginTop: 22,
   },
-
-  disabled: {
-    opacity: 0.6,
-  },
-
-  saveButtonText: {
-    color: COLORS.white,
-    fontSize: 15,
+  saveBtnText: {
+    color: IOS_COLORS.textOnPrimary,
+    fontSize: 18,
     fontWeight: '800',
   },
+  cancelBtn: {
+    minHeight: IOS_TOUCH.minHeight,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 8,
+  },
+  cancelBtnText: {
+    color: IOS_COLORS.textSecondary,
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  disabled: { opacity: 0.65 },
 });
