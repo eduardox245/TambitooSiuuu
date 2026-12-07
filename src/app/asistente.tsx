@@ -242,17 +242,21 @@ export default function AsistenteScreen() {
       if (!permiso.granted) {
         Alert.alert(
           'Permiso de micrófono',
-          'Activa el acceso al micrófono en Configuración de tu iPhone para enviar notas de voz.'
+          'Activa el acceso al micrófono en los ajustes de tu celular para enviar notas de voz.'
         );
         return;
       }
 
-      await setAudioModeAsync({
-        allowsRecording: true,
-        playsInSilentMode: true,
-      });
+      try {
+        await setAudioModeAsync({
+          allowsRecording: true,
+          playsInSilentMode: true,
+        });
+      } catch {
+        // Algunos equipos Android omiten ciertas banderas de modo de audio; continuamos.
+      }
 
-      await audioRecorder.prepareToRecordAsync();
+      await audioRecorder.prepareToRecordAsync(RecordingPresets.HIGH_QUALITY);
       audioRecorder.record();
       setSegundosGrabacion(0);
       setGrabando(true);
@@ -260,10 +264,11 @@ export default function AsistenteScreen() {
       if (Platform.OS !== 'web') {
         void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
       }
-    } catch {
+    } catch (err: any) {
+      const detalle = err?.message ? `\n\nDetalle: ${err.message}` : '';
       Alert.alert(
         'Micrófono no disponible',
-        'No se pudo iniciar la grabación en este dispositivo.'
+        `No se pudo iniciar la grabación en este dispositivo.${detalle}`
       );
     }
   };
