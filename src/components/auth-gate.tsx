@@ -32,6 +32,13 @@ import { supabase } from '@/lib/supabase';
 
 type Mode = 'loading' | 'login' | 'setup' | 'unlock' | 'app';
 
+// Evita que AuthGate bloquee la app mientras se muestra un diálogo del sistema
+// (permiso de micrófono, cámara o selector de galería).
+let bloqueoPausadoPorSistema = false;
+export function pausarBloqueoPorSistema(pausar: boolean) {
+  bloqueoPausadoPorSistema = pausar;
+}
+
 const TAMBITOO_LOGO = require('../../assets/images/icon.png');
 const AMARILLO = '#FEE200';
 
@@ -85,6 +92,7 @@ export default function AuthGate({
   const modeRef = useRef<Mode>('loading');
   const biometricAttempted = useRef(false);
   const appState = useRef(AppState.currentState);
+  const backgroundAt = useRef<number | null>(null);
 
   const shakeX = useSharedValue(0);
   const dotsShakeStyle = useAnimatedStyle(() => ({
@@ -241,15 +249,35 @@ export default function AuthGate({
 
     const subscription = AppState.addEventListener('change', (nextState) => {
       const previousState = appState.current;
+
+      // Solo registramos salida real a segundo plano ('background'),
+      // ignorando 'inactive' (diálogos de permisos de Android/iOS o centro de control).
+      if (nextState === 'background' && modeRef.current === 'app') {
+        if (!bloqueoPausadoPorSistema) {
+          backgroundAt.current = Date.now();
+        }
+      }
+
       if (
-        previousState === 'active' &&
-        (nextState === 'background' || nextState === 'inactive') &&
+        previousState === 'background' &&
+        nextState === 'active' &&
         modeRef.current === 'app'
       ) {
-        setPin('');
-        biometricAttempted.current = false;
-        changeMode('unlock');
+        const salioEn = backgroundAt.current;
+        backgroundAt.current = null;
+
+        // Bloquear solo si estuvo fuera de la app más de 10 segundos y no había un diálogo del sistema.
+        if (
+          !bloqueoPausadoPorSistema &&
+          salioEn !== null &&
+          Date.now() - salioEn > 10000
+        ) {
+          setPin('');
+          biometricAttempted.current = false;
+          changeMode('unlock');
+        }
       }
+
       appState.current = nextState;
     });
 

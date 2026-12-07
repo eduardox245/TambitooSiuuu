@@ -17,6 +17,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AnimatedPressable } from '@/components/animated-pressable';
+import { pausarBloqueoPorSistema } from '@/components/auth-gate';
 import { ProductImage } from '@/components/product-image';
 import { ProductoItem } from '@/components/product-card';
 import { IOS_COLORS, IOS_RADIUS, IOS_TOUCH } from '@/constants/colors';
@@ -63,12 +64,13 @@ export function ProductFormModal({
   const [urlManual, setUrlManual] = useState('');
 
   const elegirDeGaleria = async () => {
+    pausarBloqueoPorSistema(true);
     try {
       const permiso = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (!permiso.granted) {
         Alert.alert(
           'Permiso necesario',
-          'Activa el acceso a tus fotos en Configuración del iPhone para elegir una imagen.'
+          'Activa el acceso a tus fotos en Configuración del celular para elegir una imagen.'
         );
         return;
       }
@@ -94,16 +96,19 @@ export function ProductFormModal({
         'No se pudo abrir la galería',
         'Inténtalo nuevamente en unos segundos.'
       );
+    } finally {
+      setTimeout(() => pausarBloqueoPorSistema(false), 1000);
     }
   };
 
   const tomarFoto = async () => {
+    pausarBloqueoPorSistema(true);
     try {
       const permiso = await ImagePicker.requestCameraPermissionsAsync();
       if (!permiso.granted) {
         Alert.alert(
           'Permiso de cámara necesario',
-          'Activa el acceso a la cámara en Configuración del iPhone para tomar fotos de tus productos.'
+          'Activa el acceso a la cámara en Configuración del celular para tomar fotos de tus productos.'
         );
         return;
       }
@@ -129,6 +134,8 @@ export function ProductFormModal({
         'Cámara no disponible',
         'No se pudo abrir la cámara en este dispositivo. Puedes usar "Elegir foto".'
       );
+    } finally {
+      setTimeout(() => pausarBloqueoPorSistema(false), 1000);
     }
   };
 

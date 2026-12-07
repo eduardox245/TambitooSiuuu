@@ -25,6 +25,7 @@ import * as Haptics from 'expo-haptics';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 
 import { AnimatedPressable } from '@/components/animated-pressable';
+import { pausarBloqueoPorSistema } from '@/components/auth-gate';
 import { IosScreenHeader } from '@/components/ios-screen-header';
 import { ProductImage } from '@/components/product-image';
 import { IOS_COLORS, IOS_RADIUS, IOS_TOUCH } from '@/constants/colors';
@@ -237,6 +238,7 @@ export default function AsistenteScreen() {
 
   const iniciarGrabacion = async () => {
     if (pensando || cargandoContexto) return;
+    pausarBloqueoPorSistema(true);
     try {
       const permiso = await requestRecordingPermissionsAsync();
       if (!permiso.granted) {
@@ -270,6 +272,8 @@ export default function AsistenteScreen() {
         'Micrófono no disponible',
         `No se pudo iniciar la grabación en este dispositivo.${detalle}`
       );
+    } finally {
+      setTimeout(() => pausarBloqueoPorSistema(false), 800);
     }
   };
 
