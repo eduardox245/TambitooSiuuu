@@ -55,7 +55,7 @@ export function ProductImage({
         <Image
           source={source}
           style={styles.image}
-          contentFit="cover"
+          contentFit="contain"
           transition={240}
           cachePolicy="memory-disk"
           onError={() => setFailedKey(cacheKey)}
@@ -76,9 +76,10 @@ export function ProductImage({
 const styles = StyleSheet.create({
   container: {
     overflow: 'hidden',
-    backgroundColor: '#F7F7F9',
+    backgroundColor: '#FFFFFF',
     borderWidth: 0.5,
     borderColor: IOS_COLORS.border,
+    padding: 4,
   },
   image: {
     width: '100%',
@@ -89,5 +90,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: '#F2F2F7',
+    borderRadius: 12,
   },
 });

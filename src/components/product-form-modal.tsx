@@ -104,8 +104,7 @@ export function ProductFormModal({
 
       const resultado = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
-        allowsEditing: true,
-        aspect: [1, 1],
+        allowsEditing: false,
         quality: 0.78,
       });
 
@@ -142,8 +141,7 @@ export function ProductFormModal({
 
       const resultado = await ImagePicker.launchCameraAsync({
         mediaTypes: ['images'],
-        allowsEditing: true,
-        aspect: [1, 1],
+        allowsEditing: false,
         quality: 0.78,
       });
 
