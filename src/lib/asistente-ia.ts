@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { supabase } from '@/lib/supabase';
 
 export type ClienteIA = {
@@ -532,41 +533,48 @@ function responderLocalmente(
   };
 }
 
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  const chars =
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-  let result = '';
-  for (let i = 0; i < bytes.length; i += 3) {
-    const b1 = bytes[i];
-    const b2 = i + 1 < bytes.length ? bytes[i + 1] : 0;
-    const b3 = i + 2 < bytes.length ? bytes[i + 2] : 0;
-
-    const triplet = (b1 << 16) | (b2 << 8) | b3;
-    result += chars[(triplet >> 18) & 63];
-    result += chars[(triplet >> 12) & 63];
-    result += i + 1 < bytes.length ? chars[(triplet >> 6) & 63] : '=';
-    result += i + 2 < bytes.length ? chars[triplet & 63] : '=';
-  }
-  return result;
+function leerArchivoComoBase64(uri: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.onload = () => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const dataUrl = String(reader.result || '');
+        const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+        resolve(base64);
+      };
+      reader.onerror = () =>
+        reject(new Error('No se pudo leer el archivo de audio'));
+      reader.readAsDataURL(xhr.response);
+    };
+    xhr.onerror = () =>
+      reject(new Error('No se pudo abrir el archivo de audio'));
+    xhr.responseType = 'blob';
+    xhr.open('GET', uri, true);
+    xhr.send(null);
+  });
 }
 
 function construirContextoCompacto(contexto: ContextoNegocioIA) {
   return {
-    clientes: contexto.clientes.slice(0, 80).map((c) => ({
-      id: c.id,
-      nombre: c.nombre,
-    })),
-    productos: contexto.productos.slice(0, 150).map((p) => ({
-      id: p.id,
-      nombre: p.nombre,
-      tipo: p.tipo,
-      precio: p.precio,
-    })),
-    cuentas: contexto.cuentas.slice(0, 60),
-    abonosRecientes: contexto.abonos.slice(0, 40),
-    totalPorCobrar: contexto.totalPorCobrar,
-    totalCobrado: contexto.totalCobrado,
+    clientes: contexto.clientes
+      .slice(0, 80)
+      .map((c) => `${c.id}|${c.nombre}`)
+      .join('; '),
+    productos: contexto.productos
+      .slice(0, 140)
+      .map(
+        (p) =>
+          `${p.id}|${p.nombre}|${p.tipo === 'kilo' ? 'K' : 'U'}|${p.precio}`
+      )
+      .join('; '),
+    cuentas: contexto.cuentas
+      .filter((c) => c.saldo > 0.009)
+      .slice(0, 40)
+      .map((c) => `${c.clienteNombre}:debe=${c.saldo.toFixed(2)}`)
+      .join('; '),
+    totalPorCobrar: Number(contexto.totalPorCobrar.toFixed(2)),
+    totalCobrado: Number(contexto.totalCobrado.toFixed(2)),
   };
 }
 
@@ -630,25 +638,47 @@ function mapearRespuestaGemini(
   };
 }
 
+function esConsultaRapidaLocal(mensaje: string): boolean {
+  const norm = normalizar(mensaje);
+  return (
+    (norm.includes('quien') && norm.includes('debe')) ||
+    norm.includes('por cobrar') ||
+    norm.includes('me deben') ||
+    norm.includes('cuantos productos') ||
+    norm.includes('cuantos clientes') ||
+    norm.includes('cobre') ||
+    norm.includes('cobrado')
+  );
+}
+
 /**
  * Envía el mensaje de texto a la Edge Function de Gemini si está desplegada;
- * si aún no está configurada, responde automáticamente con el motor local.
+ * para preguntas directas responde al instante localmente (< 10 ms)
+ * y aplica timeout de 8s para nunca quedar colgado.
  */
 export async function consultarAsistenteIA(
   mensaje: string,
   contexto: ContextoNegocioIA
 ): Promise<RespuestaAsistenteIA> {
+  if (esConsultaRapidaLocal(mensaje)) {
+    return responderLocalmente(mensaje, contexto);
+  }
+
   try {
-    const { data, error } = await supabase.functions.invoke('asistente-ia', {
+    const invocacion = supabase.functions.invoke('asistente-ia', {
       body: { mensaje, contexto: construirContextoCompacto(contexto) },
     });
+    const timeout = new Promise<null>((resolve) =>
+      setTimeout(() => resolve(null), 8000)
+    );
 
-    if (!error) {
-      const mapeada = mapearRespuestaGemini(data, contexto);
+    const resultado = await Promise.race([invocacion, timeout]);
+    if (resultado && !resultado.error) {
+      const mapeada = mapearRespuestaGemini(resultado.data, contexto);
       if (mapeada) return mapeada;
     }
   } catch {
-    // Respaldo automático al motor local si aún no se despliega la Edge Function.
+    // Respaldo automático al motor local si falla o demora demasiado.
   }
 
   return responderLocalmente(mensaje, contexto);
@@ -665,11 +695,20 @@ export async function consultarAsistenteIAAudio(
   let detalleError = '';
 
   try {
-    const res = await fetch(audioUri);
-    const buffer = await res.arrayBuffer();
-    const audioBase64 = arrayBufferToBase64(buffer);
+    const uriNormalizada =
+      Platform.OS === 'android' &&
+      !audioUri.startsWith('file://') &&
+      !audioUri.startsWith('content://') &&
+      !audioUri.startsWith('http')
+        ? `file://${audioUri}`
+        : audioUri;
 
-    const limpio = audioUri.split('?')[0].toLowerCase();
+    const audioBase64 = await leerArchivoComoBase64(uriNormalizada);
+    if (!audioBase64 || audioBase64.length < 64) {
+      throw new Error('La nota de voz salió vacía. Habla al menos 1 segundo.');
+    }
+
+    const limpio = uriNormalizada.split('?')[0].toLowerCase();
     const audioMimeType = limpio.endsWith('.wav')
       ? 'audio/wav'
       : limpio.endsWith('.webm')
@@ -703,11 +742,19 @@ export async function consultarAsistenteIAAudio(
     detalleError = err?.message || 'Error de conexión';
   }
 
+  const esSaturacion =
+    detalleError.includes('503') ||
+    detalleError.includes('UNAVAILABLE') ||
+    detalleError.includes('high demand') ||
+    detalleError.includes('429');
+
   return {
     tipo: 'respuesta',
-    texto: detalleError
-      ? `No se pudo procesar el audio (${detalleError}).\n\nVerifica en Supabase que la función "asistente-ia" esté desplegada y el secreto GEMINI_API_KEY esté guardado.`
-      : 'No se pudo conectar con la función "asistente-ia" en Supabase. Verifica que esté desplegada y con GEMINI_API_KEY configurada.',
+    texto: esSaturacion
+      ? 'La IA de Google está con mucha demanda justo ahora. Espera 3 segundos y vuelve a intentar.'
+      : detalleError
+        ? `No se pudo procesar el audio (${detalleError}).`
+        : 'No se pudo conectar con la función "asistente-ia" en Supabase.',
     fuente: 'local',
   };
 }

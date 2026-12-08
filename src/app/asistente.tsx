@@ -79,6 +79,14 @@ const SUGERENCIAS = [
 
 const TAMBITOO_LOGO = require('../../assets/images/icon.png');
 
+// Preset de voz nítido y ligero en formato .m4a (MPEG-4/AAC) para iOS y Android
+const VOICE_RECORDING_OPTIONS = {
+  ...RecordingPresets.HIGH_QUALITY,
+  sampleRate: 44100,
+  numberOfChannels: 1,
+  bitRate: 64000,
+};
+
 const dinero = (valor: number) => `S/ ${Number(valor || 0).toFixed(2)}`;
 
 const formatearDuracion = (segundos: number) => {
@@ -103,7 +111,7 @@ export default function AsistenteScreen() {
   const [textoInput, setTextoInput] = useState('');
   const [grabando, setGrabando] = useState(false);
   const [segundosGrabacion, setSegundosGrabacion] = useState(0);
-  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const audioRecorder = useAudioRecorder(VOICE_RECORDING_OPTIONS);
   const [mensajes, setMensajes] = useState<MensajeChat[]>([
     {
       id: 'bienvenida',
@@ -258,7 +266,7 @@ export default function AsistenteScreen() {
         // Algunos equipos Android omiten ciertas banderas de modo de audio; continuamos.
       }
 
-      await audioRecorder.prepareToRecordAsync(RecordingPresets.HIGH_QUALITY);
+      await audioRecorder.prepareToRecordAsync(VOICE_RECORDING_OPTIONS);
       audioRecorder.record();
       setSegundosGrabacion(0);
       setGrabando(true);
@@ -298,6 +306,9 @@ export default function AsistenteScreen() {
       await audioRecorder.stop();
       setGrabando(false);
       setSegundosGrabacion(0);
+
+      // En algunos equipos Android el archivo .m4a termina de cerrarse unos ms después de stop()
+      await new Promise((resolve) => setTimeout(resolve, 180));
 
       const uri = audioRecorder.uri;
       if (!uri) {

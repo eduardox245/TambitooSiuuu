@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -47,6 +48,32 @@ export function ProductFormModal({
   onSave,
 }: ProductFormModalProps) {
   const insets = useSafeAreaInsets();
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const showSub = Keyboard.addListener('keyboardDidShow', (e) => {
+      setKeyboardHeight(e.endCoordinates?.height || 0);
+    });
+    const hideSub = Keyboard.addListener('keyboardDidHide', () => {
+      setKeyboardHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
+
+  const desplazarAlCampo = (esPrecio = false) => {
+    setTimeout(() => {
+      if (esPrecio) {
+        scrollRef.current?.scrollToEnd({ animated: true });
+      } else {
+        scrollRef.current?.scrollTo({ y: 180, animated: true });
+      }
+    }, 160);
+  };
 
   const [nombre, setNombre] = useState(productoEditando?.nombre ?? '');
   const [tipo, setTipo] = useState<'unidad' | 'kilo'>(
@@ -196,7 +223,7 @@ export function ProductFormModal({
     >
       <View style={styles.overlay}>
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           style={styles.keyboardView}
         >
           <View
@@ -231,9 +258,16 @@ export function ProductFormModal({
             </View>
 
             <ScrollView
+              ref={scrollRef}
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
               bounces={false}
+              contentContainerStyle={{
+                paddingBottom:
+                  Platform.OS === 'android' && keyboardHeight > 0
+                    ? Math.min(keyboardHeight * 0.45, 140)
+                    : 8,
+              }}
             >
               {/* Sección de foto del producto */}
               <Text style={styles.label}>Foto del producto</Text>
@@ -421,6 +455,7 @@ export function ProductFormModal({
                 placeholderTextColor={IOS_COLORS.textTertiary}
                 value={nombre}
                 onChangeText={setNombre}
+                onFocus={() => desplazarAlCampo(false)}
                 maxLength={100}
                 returnKeyType="next"
                 editable={!guardando}
@@ -497,8 +532,14 @@ export function ProductFormModal({
                   placeholder="0.00"
                   placeholderTextColor={IOS_COLORS.textTertiary}
                   value={precio}
-                  onChangeText={setPrecio}
-                  keyboardType="decimal-pad"
+                  onChangeText={(texto) =>
+                    setPrecio(texto.replace(/[^0-9.,]/g, ''))
+                  }
+                  onFocus={() => desplazarAlCampo(true)}
+                  keyboardType={
+                    Platform.OS === 'ios' ? 'decimal-pad' : 'numeric'
+                  }
+                  inputMode="decimal"
                   editable={!guardando}
                 />
               </View>
@@ -806,6 +847,9 @@ const styles = StyleSheet.create({
   },
   priceInput: {
     flex: 1,
+    height: '100%',
+    paddingVertical: 0,
+    textAlignVertical: 'center',
     color: IOS_COLORS.textPrimary,
     fontSize: 18,
     fontWeight: '600',

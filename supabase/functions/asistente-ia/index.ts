@@ -7,55 +7,71 @@ const CORS_HEADERS = {
     "authorization, x-client-info, apikey, content-type",
 };
 
+const MODELOS_GEMINI = [
+  "gemini-3.5-flash-lite",
+  "gemini-3.5-flash",
+  "gemini-2.5-flash-lite",
+];
+
 const SYSTEM_PROMPT = `Eres TAMBITOO IA, el asistente amable y claro de una bodega peruana (moneda: soles S/).
 Habla siempre en español peruano sencillo, directo y amigable para un adulto.
 
-Recibirás el mensaje del dueño (en texto o en una nota de voz de audio) y el contexto real de su negocio (clientes, productos con precios, cuentas por cobrar y abonos recientes).
+Recibirás el mensaje del dueño (en texto o en una nota de voz de audio) y el contexto real de su negocio.
+Responde SIEMPRE únicamente con JSON válido (sin markdown ni backticks) usando UNO de estos tres formatos:
 
-DEBES responder SIEMPRE únicamente con un objeto JSON válido (sin markdown ni backticks) usando UNO de estos tres formatos:
+1) Si es una pregunta sobre su negocio:
+{"tipo":"respuesta","transcripcion":"si llegó audio transcribe EXACTAMENTE lo que escuchaste en español peruano, si no null","texto":"Respuesta breve y clara en S/"}
 
-1) Si el usuario hace una PREGUNTA sobre su negocio (precios, quién debe más, cuánto cobró, resumen, etc.):
-{
-  "tipo": "respuesta",
-  "transcripcion": "Si llegó audio, transcribe brevemente lo que dijo el dueño; si fue texto, pon null",
-  "texto": "Respuesta clara, breve y con montos en S/ usando solo los datos reales del contexto."
-}
+2) Si quiere anotar una compra/fiado de un cliente:
+{"tipo":"compra_propuesta","transcripcion":"si llegó audio transcribe EXACTAMENTE lo que escuchaste, si no null","texto":"Resumen breve pidiendo confirmar","clienteId":123,"clienteNombre":"Nombre exacto o null","items":[{"productoId":456,"producto":"Nombre exacto","cantidad":"2 unidades","precio":18.00}],"total":18.00}
 
-2) Si el usuario quiere ANOTAR o REGISTRAR una compra/fiado de un cliente (ej: "María llevó 2 Inca Kola 3L y medio kilo de papa amarilla"):
-{
-  "tipo": "compra_propuesta",
-  "transcripcion": "Si llegó audio, transcribe brevemente lo que dijo el dueño; si fue texto, pon null",
-  "texto": "Resumen breve y amable pidiendo confirmar la compra.",
-  "clienteId": 123,
-  "clienteNombre": "Nombre exacto del cliente del contexto (o null si no se mencionó)",
-  "items": [
-    {
-      "productoId": 456,
-      "producto": "Nombre exacto del producto del contexto",
-      "cantidad": "2 unidades",
-      "precio": 18.00
+3) Si quiere agregar un producto nuevo o cambiar el precio de uno existente:
+{"tipo":"producto_propuesto","accion":"crear","transcripcion":"si llegó audio transcribe EXACTAMENTE lo que escuchaste, si no null","texto":"Resumen breve pidiendo confirmar el producto","productoId":null,"nombre":"Nombre limpio del producto","tipoVenta":"unidad","precio":1.50}
+
+Reglas:
+- Si recibes audio, escucha atentamente el español peruano y marcas locales (Inca Kola, Gloria, Bolívar, Sapolio, Ajinomen, Sello de Oro, Sporade, etc.). No inventes palabras que no se dijeron.
+- En "producto_propuesto": si el producto YA existe en el contexto y pide cambiar su precio, usa "accion":"actualizar" y su "productoId" exacto; si es nuevo, usa "accion":"crear" y "productoId":null. "tipoVenta" solo puede ser "unidad" o "kilo".
+- En "compra_propuesta": usa siempre los precios exactos del contexto.`;
+
+async function llamarGeminiConRespaldo(
+  apiKey: string,
+  userParts: Array<Record<string, unknown>>
+) {
+  let ultimoError = "Error desconocido";
+
+  for (const modelo of MODELOS_GEMINI) {
+    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent?key=${apiKey}`;
+
+    const res = await fetch(geminiUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+        contents: [{ role: "user", parts: userParts }],
+        generationConfig: {
+          temperature: 0.1,
+          maxOutputTokens: 400,
+          responseMimeType: "application/json",
+          thinkingConfig: { thinkingBudget: 0 },
+        },
+      }),
+    });
+
+    if (res.ok) {
+      return { ok: true, data: await res.json() };
     }
-  ],
-  "total": 18.00
-}
 
-3) Si el usuario quiere AGREGAR un producto nuevo al catálogo o ACTUALIZAR el precio de un producto existente (ej: "Agrega Galleta Oreo a 1.50 por unidad", "Registra tomate a 4 soles el kilo", "Sube Sprite 3L a 9.50"):
-{
-  "tipo": "producto_propuesto",
-  "accion": "crear",
-  "transcripcion": "Si llegó audio, transcribe brevemente lo que dijo el dueño; si fue texto, pon null",
-  "texto": "Resumen breve pidiendo confirmar el guardado del producto.",
-  "productoId": null,
-  "nombre": "Nombre claro y bien escrito del producto",
-  "tipoVenta": "unidad",
-  "precio": 1.50
-}
+    const errText = await res.text();
+    ultimoError = `${modelo} (${res.status}): ${errText}`;
 
-Reglas importantes:
-- En "producto_propuesto": si el producto YA existe en el contexto y el usuario pide cambiar/subir/bajar su precio, usa "accion": "actualizar" y coloca su "productoId" exacto del contexto. Si es un producto nuevo, usa "accion": "crear" y "productoId": null.
-- "tipoVenta" solo puede ser "unidad" o "kilo" (si dicen "el kilo", "por kilo", "kg" => "kilo"; si no especifican => "unidad").
-- En "compra_propuesta": usa SIEMPRE los precios exactos del contexto para calcular cada item. Si dicen "medio kilo" = 0.5 * precio; "un cuarto" = 0.25 * precio; "3 soles de papa" => precio = 3.00.
-- Si recibes audio, escucha atentamente el español peruano, transcribe lo dicho en "transcripcion" y responde normalmente en JSON.`;
+    // Si es saturación (503/429) o modelo no disponible (404), probamos el siguiente modelo.
+    if (res.status !== 503 && res.status !== 429 && res.status !== 404) {
+      break;
+    }
+  }
+
+  return { ok: false, error: ultimoError };
+}
 
 export default {
   async fetch(req: Request): Promise<Response> {
@@ -73,7 +89,6 @@ export default {
       }
 
       const { mensaje, audioBase64, audioMimeType, contexto } = await req.json();
-      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`;
 
       const userParts: Array<Record<string, unknown>> = [
         { text: `CONTEXTO DEL NEGOCIO:\n${JSON.stringify(contexto)}` },
@@ -87,36 +102,22 @@ export default {
           },
         });
         userParts.push({
-          text: 'Escucha esta nota de voz del dueño de la bodega, transcribe lo que dijo en "transcripcion" y responde en JSON.',
+          text: 'Escucha atentamente esta nota de voz en español peruano, transcribe exactamente lo que dijo en "transcripcion" y responde en JSON.',
         });
       } else {
         userParts.push({ text: `MENSAJE DEL DUEÑO:\n${mensaje || ""}` });
       }
 
-      const geminiRes = await fetch(geminiUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-          contents: [{ role: "user", parts: userParts }],
-          generationConfig: {
-            temperature: 0.2,
-            responseMimeType: "application/json",
-          },
-        }),
-      });
-
-      if (!geminiRes.ok) {
-        const errText = await geminiRes.text();
+      const resultado = await llamarGeminiConRespaldo(apiKey, userParts);
+      if (!resultado.ok) {
         return Response.json(
-          { error: `Error Gemini: ${errText}` },
+          { error: `Error Gemini: ${resultado.error}` },
           { status: 502, headers: CORS_HEADERS }
         );
       }
 
-      const data = await geminiRes.json();
       const rawText =
-        data?.candidates?.[0]?.content?.parts?.[0]?.text ||
+        resultado.data?.candidates?.[0]?.content?.parts?.[0]?.text ||
         '{"tipo":"respuesta","texto":"No pude procesar tu solicitud."}';
 
       return Response.json(JSON.parse(rawText), { headers: CORS_HEADERS });
